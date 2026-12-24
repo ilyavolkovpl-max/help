@@ -1,0 +1,1388 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Страница самопомощи — демо базы знаний</title>
+<meta name="description" content="Демонстрация базы знаний для сотрудников: статьи, поиск, оценки, история версий и админка. PHP 8.5, без внешних зависимостей.">
+<style>
+:root {
+  --paper: #f3f3ec;
+  --sheet: #fbfbf7;
+  --rail: #e7ece5;
+  --line: #d3dbd1;
+  --ink: #17292f;
+  --ink-soft: #44585b;
+  --ink-muted: #617172;
+  --route: #c9e64c;
+  --route-hover: #d8f177;
+  --route-deep: #6f8c17;
+  --signal: #d86543;
+  --signal-soft: #f7e3da;
+  --error-ink: #842f1c;
+  --error-line: #edc3b4;
+  --success-ink: #315d3b;
+  --success-surface: #e8f1dd;
+  --success-line: #c7d9b8;
+  --focus: #1d7173;
+  --white: #fff;
+  --font: "Segoe UI", Arial, sans-serif;
+  --mono: Consolas, "Courier New", monospace;
+  --radius: 4px;
+  --shadow: 0 24px 60px -34px rgba(23, 41, 47, .55);
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.65;
+  background-color: var(--paper);
+  background-image:
+    radial-gradient(circle at 12% 8%, rgba(201, 230, 76, .26), transparent 30%),
+    radial-gradient(circle at 92% 2%, rgba(29, 113, 115, .1), transparent 26%);
+  background-repeat: no-repeat;
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: #215c60; text-underline-offset: 2px; }
+a:hover { color: var(--ink); }
+button { font-family: inherit; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+.skip-link {
+  position: absolute;
+  top: -100px;
+  left: 16px;
+  z-index: 50;
+  padding: 10px 16px;
+  color: var(--ink);
+  background: var(--route);
+  border-radius: var(--radius);
+  font-weight: 700;
+}
+.skip-link:focus { top: 12px; }
+
+.wrap {
+  width: min(1180px, calc(100% - 48px));
+  margin: 0 auto;
+}
+
+/* Header */
+.site-head {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(243, 243, 236, .92);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(8px);
+}
+.site-head .wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-height: 68px;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.brand-mark {
+  display: grid;
+  grid-template-columns: repeat(3, 5px);
+  align-items: end;
+  gap: 3px;
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  background: var(--ink);
+  border-radius: 3px;
+}
+.brand-mark span { display: block; background: var(--route); border-radius: 1px; }
+.brand-mark span:nth-child(1) { height: 8px; }
+.brand-mark span:nth-child(2) { height: 15px; }
+.brand-mark span:nth-child(3) { height: 11px; }
+.brand-copy { display: grid; line-height: 1.15; }
+.brand-copy strong { font-size: 15px; letter-spacing: -.01em; }
+.brand-copy small { color: var(--ink-muted); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+
+.head-nav { display: flex; align-items: center; gap: 26px; }
+.head-nav a {
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.head-nav a:hover { color: var(--ink); }
+.head-cta {
+  display: inline-flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 16px;
+  color: var(--ink) !important;
+  background: var(--route);
+  border: 1px solid rgba(23, 41, 47, .18);
+  border-radius: var(--radius);
+  font-size: 13px !important;
+  font-weight: 700 !important;
+}
+.head-cta:hover { background: var(--route-hover); }
+
+/* Shared */
+.eyebrow {
+  margin: 0 0 12px;
+  color: var(--route-deep);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+.section-head { max-width: 720px; margin-bottom: 30px; }
+.section-head h2 {
+  margin: 0 0 10px;
+  font-size: clamp(1.7rem, 3.2vw, 2.5rem);
+  font-weight: 760;
+  line-height: 1.12;
+  letter-spacing: -.035em;
+}
+.section-head p { margin: 0; color: var(--ink-soft); font-size: 16px; }
+
+section { padding: 76px 0 0; }
+section:last-of-type { padding-bottom: 84px; }
+
+/* Hero */
+.hero { padding: 58px 0 0; }
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(280px, .75fr);
+  gap: 56px;
+  align-items: end;
+}
+.hero h1 {
+  margin: 0 0 22px;
+  font-size: clamp(2.35rem, 5.4vw, 4.35rem);
+  font-weight: 760;
+  line-height: 1.04;
+  letter-spacing: -.045em;
+}
+.hero h1 mark {
+  color: inherit;
+  background: linear-gradient(transparent 58%, var(--route) 58%);
+  padding: 0 .05em;
+}
+.hero .lead {
+  max-width: 620px;
+  margin: 0 0 28px;
+  color: var(--ink-soft);
+  font-size: clamp(1rem, 1.5vw, 1.14rem);
+  line-height: 1.7;
+}
+.hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 48px;
+  padding: 0 22px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, transform .15s ease;
+}
+.btn:hover { transform: translateY(-1px); }
+.btn-primary { background: var(--route); border-color: rgba(23, 41, 47, .2); }
+.btn-primary:hover { background: var(--route-hover); color: var(--ink); }
+.btn-ghost { background: transparent; border-color: rgba(23, 41, 47, .28); }
+.btn-ghost:hover { background: var(--sheet); color: var(--ink); }
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  padding: 5px 11px;
+  color: var(--ink-soft);
+  background: rgba(251, 251, 247, .7);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.hero-card {
+  position: relative;
+  padding: 24px 24px 22px;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+}
+.hero-card::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 24px;
+  width: 62px;
+  height: 4px;
+  background: var(--route);
+  border-radius: 0 0 2px 2px;
+}
+.hero-card-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  background: var(--route-deep);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgba(111, 140, 23, .16);
+}
+.hero-facts { margin: 0; padding: 0; list-style: none; display: grid; gap: 0; }
+.hero-facts li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.hero-facts li:last-child { border-bottom: 0; padding-bottom: 0; }
+.hero-facts span { color: var(--ink-muted); }
+.hero-facts strong { text-align: right; font-weight: 700; }
+.hero-card-note { margin: 14px 0 0; color: var(--ink-muted); font-size: 12px; line-height: 1.55; }
+
+/* App demo */
+.app-window {
+  overflow: hidden;
+  background: var(--sheet);
+  border: 1px solid rgba(23, 41, 47, .35);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+.app-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+  color: #dbe3dc;
+  background: var(--ink);
+}
+.app-dots { display: inline-flex; gap: 5px; flex: 0 0 auto; }
+.app-dots i { width: 9px; height: 9px; border-radius: 50%; background: #51666b; }
+.app-dots i:first-child { background: var(--signal); }
+.app-dots i:nth-child(2) { background: #d9b64c; }
+.app-dots i:nth-child(3) { background: var(--route); }
+.app-url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 5px 12px;
+  color: #c9d6cf;
+  background: rgba(255, 255, 255, .07);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-badge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  color: var(--ink);
+  background: var(--route);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.app-shell {
+  display: grid;
+  grid-template-columns: 292px minmax(0, 1fr);
+  min-height: 590px;
+}
+.app-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 16px 16px;
+  background: #eef1e8;
+  border-right: 1px solid var(--line);
+}
+.side-title { display: flex; align-items: baseline; justify-content: space-between; padding: 0 4px; }
+.side-title span { color: var(--ink-muted); font-size: 10px; font-weight: 750; letter-spacing: .14em; }
+.side-title small { color: var(--ink-muted); font-size: 11px; }
+.search-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+.search-field:focus-within { border-color: var(--focus); box-shadow: 0 0 0 2px rgba(29, 113, 115, .15); }
+.search-field svg { flex: 0 0 auto; width: 16px; height: 16px; fill: none; stroke: var(--ink-muted); stroke-width: 1.8; stroke-linecap: round; }
+.search-field input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  outline: 0;
+  font: inherit;
+  font-size: 13px;
+}
+.search-field kbd {
+  padding: 1px 6px;
+  color: var(--ink-muted);
+  background: var(--rail);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.side-nav { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; max-height: 440px; padding-right: 2px; }
+.side-group { display: grid; gap: 2px; }
+.side-group-title {
+  margin: 0 0 4px;
+  padding: 0 4px;
+  color: var(--ink-muted);
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: .13em;
+  text-transform: uppercase;
+}
+.page-link {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+.page-link:hover { color: var(--ink); background: rgba(251, 251, 247, .7); }
+.page-link.is-active {
+  color: var(--ink);
+  background: var(--sheet);
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 var(--route-deep), 0 1px 0 rgba(23, 41, 47, .06);
+}
+.page-link-mark {
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  margin-top: 6px;
+  background: var(--line);
+  border-radius: 50%;
+}
+.page-link.is-active .page-link-mark { background: var(--route-deep); }
+.page-link.is-pinned .page-link-mark { background: var(--route-deep); }
+.side-empty { margin: 4px; color: var(--ink-muted); font-size: 12px; }
+.side-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding: 12px 4px 0;
+  color: var(--ink-muted);
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+
+.app-article {
+  max-height: 640px;
+  overflow-y: auto;
+  padding: 30px 38px 34px;
+  scroll-behavior: smooth;
+}
+.breadcrumb { margin: 0 0 10px; color: var(--ink-muted); font-size: 12px; }
+.breadcrumb a { color: inherit; text-decoration: none; }
+.breadcrumb a:hover { color: var(--ink); text-decoration: underline; }
+.breadcrumb span { margin: 0 6px; color: var(--line); }
+.app-article h1 {
+  margin: 0 0 8px;
+  font-size: clamp(1.65rem, 2.8vw, 2.3rem);
+  font-weight: 760;
+  line-height: 1.12;
+  letter-spacing: -.035em;
+}
+.article-meta { margin: 0 0 20px; padding-bottom: 18px; color: var(--ink-muted); border-bottom: 1px solid var(--line); font-size: 12px; }
+.article-body { color: var(--ink-soft); font-size: 14.5px; line-height: 1.75; }
+.app-article.is-lead .article-body > p:first-child { color: var(--ink-soft); font-size: 15.5px; }
+.article-body > :first-child { margin-top: 0; }
+.article-body h2 {
+  margin: 28px 0 10px;
+  color: var(--ink);
+  font-size: 1.28rem;
+  font-weight: 720;
+  line-height: 1.3;
+  letter-spacing: -.015em;
+  scroll-margin-top: 16px;
+}
+.article-body p { margin: 0 0 12px; }
+.article-body ul, .article-body ol { margin: 0 0 14px; padding-left: 1.3em; }
+.article-body li { margin: 4px 0; }
+.article-body li::marker { color: var(--route-deep); font-weight: 700; }
+.article-body strong { color: var(--ink); font-weight: 680; }
+.article-body blockquote {
+  margin: 16px 0;
+  padding: 12px 16px;
+  color: var(--ink-soft);
+  background: #eef1e8;
+  border-left: 3px solid var(--route-deep);
+  border-radius: 0 3px 3px 0;
+}
+.article-body blockquote p { margin: 0; }
+.article-body code {
+  padding: 1px 5px;
+  color: var(--ink);
+  background: var(--rail);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: .88em;
+}
+.article-body a { color: #215c60; font-weight: 600; }
+.table-wrap { margin: 0 0 14px; overflow-x: auto; border: 1px solid var(--line); border-radius: 4px; }
+.article-body table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--sheet); }
+.article-body th, .article-body td { padding: 8px 11px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.article-body th { color: var(--ink); background: #eef1e8; font-size: 12px; font-weight: 700; }
+.article-body tr:last-child td { border-bottom: 0; }
+
+.article-end { display: flex; align-items: center; gap: 10px; margin: 26px 0 0; color: var(--ink-muted); font-size: 12px; }
+.end-mark {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: var(--ink);
+  background: var(--route);
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.feedback {
+  margin-top: 18px;
+  padding: 18px 20px;
+  background: #eef1e8;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.feedback h2 { margin: 0 0 4px; font-size: 16px; font-weight: 720; }
+.feedback p { margin: 0; color: var(--ink-muted); font-size: 12.5px; }
+.vote-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.vote-btn {
+  min-height: 38px;
+  padding: 0 15px;
+  color: var(--ink);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+.vote-btn:hover { border-color: var(--ink-soft); }
+.vote-btn[aria-pressed="true"].vote-up { color: var(--success-ink); background: var(--success-surface); border-color: var(--success-line); }
+.vote-btn[aria-pressed="true"].vote-down { color: var(--error-ink); background: var(--signal-soft); border-color: var(--error-line); }
+.vote-stats { margin-left: auto; color: var(--ink-muted); font-size: 12px; white-space: nowrap; }
+.vote-stats strong { color: var(--ink); font-weight: 700; }
+.vote-status { min-height: 18px; margin-top: 10px; color: var(--success-ink); font-size: 12px; font-weight: 600; }
+
+.demo-caption { margin: 14px 0 0; color: var(--ink-muted); font-size: 12px; text-align: center; }
+
+/* Features */
+.features-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.feature {
+  position: relative;
+  padding: 22px 22px 20px;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  transition: transform .15s ease, box-shadow .15s ease;
+}
+.feature:hover { transform: translateY(-2px); box-shadow: 0 16px 34px -26px rgba(23, 41, 47, .5); }
+.feature-num {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-bottom: 14px;
+  color: var(--ink);
+  background: var(--route);
+  border-radius: 3px;
+  font-size: 12px;
+  font-weight: 750;
+}
+.feature h3 { margin: 0 0 7px; font-size: 16.5px; font-weight: 720; line-height: 1.3; letter-spacing: -.01em; }
+.feature p { margin: 0; color: var(--ink-soft); font-size: 13.5px; line-height: 1.65; }
+
+/* Admin */
+.admin-window {
+  overflow: hidden;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+.admin-body { padding: 26px 28px 28px; }
+.admin-top { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px; margin-bottom: 18px; }
+.admin-top h3 { margin: 0; font-size: 20px; font-weight: 740; letter-spacing: -.02em; }
+.admin-top p { margin: 0; color: var(--ink-muted); font-size: 12px; }
+.stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+.stat {
+  padding: 14px 16px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.stat span { display: block; color: var(--ink-muted); font-size: 11px; font-weight: 600; }
+.stat strong { display: block; margin-top: 4px; font-size: 26px; font-weight: 760; line-height: 1.1; letter-spacing: -.03em; }
+.stat small { display: inline-block; margin-top: 4px; color: var(--success-ink); font-size: 11px; font-weight: 650; }
+.admin-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 16px; }
+.admin-card { padding: 18px 18px 16px; background: var(--white); border: 1px solid var(--line); border-radius: 4px; }
+.admin-card h4 { margin: 0 0 14px; color: var(--ink); font-size: 13px; font-weight: 700; }
+.bars { display: flex; align-items: flex-end; gap: 10px; height: 160px; padding-top: 8px; }
+.bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 6px; height: 100%; }
+.bar {
+  position: relative;
+  width: 100%;
+  max-width: 38px;
+  min-height: 6px;
+  background: linear-gradient(180deg, var(--route), #a9c934);
+  border-radius: 3px 3px 0 0;
+}
+.bar-col:hover .bar { background: var(--route-hover); }
+.bar-col em { color: var(--ink-muted); font-size: 10px; font-style: normal; font-weight: 600; }
+.bar-col b { color: var(--ink-soft); font-size: 10px; font-weight: 700; }
+.meter-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.meter-list li { display: grid; grid-template-columns: 92px minmax(0, 1fr) 38px; align-items: center; gap: 10px; font-size: 12px; }
+.meter-list span { color: var(--ink-soft); }
+.meter { height: 8px; overflow: hidden; background: var(--rail); border-radius: 999px; }
+.meter i { display: block; height: 100%; background: var(--route-deep); border-radius: inherit; }
+.meter-list strong { text-align: right; font-weight: 700; }
+.feedback-list { display: grid; gap: 0; margin: 16px 0 0; padding: 0; list-style: none; }
+.feedback-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 12.5px; }
+.feedback-list div { min-width: 0; display: grid; gap: 2px; }
+.feedback-list strong { color: var(--ink); font-weight: 650; }
+.feedback-list small { color: var(--ink-muted); font-size: 12px; }
+.pill { flex: 0 0 auto; padding: 2px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700; }
+.pill-new { color: var(--ink); background: var(--route); }
+.pill-work { color: var(--error-ink); background: var(--signal-soft); }
+.pill-done { color: var(--success-ink); background: var(--success-surface); }
+.admin-note { margin: 14px 0 0; color: var(--ink-muted); font-size: 11.5px; }
+
+/* Start */
+.start-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .95fr); gap: 34px; align-items: start; }
+.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 16px; }
+.steps li { position: relative; padding-left: 46px; counter-increment: step; }
+.steps li::before {
+  content: counter(step);
+  position: absolute;
+  top: 1px;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: var(--ink);
+  background: var(--route);
+  border-radius: 3px;
+  font-size: 13px;
+  font-weight: 750;
+}
+.steps h3 { margin: 2px 0 4px; font-size: 15px; font-weight: 700; }
+.steps p { margin: 0; color: var(--ink-soft); font-size: 13.5px; }
+.tree {
+  margin: 18px 0 0;
+  padding: 14px 16px;
+  color: var(--ink-soft);
+  background: var(--rail);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.75;
+  overflow-x: auto;
+}
+.tree b { color: var(--ink); font-weight: 700; }
+.code-card { overflow: hidden; background: var(--ink); border-radius: 6px; box-shadow: var(--shadow); }
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  color: #9fb1ad;
+  border-bottom: 1px solid rgba(255, 255, 255, .09);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: .04em;
+}
+.code-head span:last-child { color: var(--route); }
+.code-card pre {
+  margin: 0;
+  padding: 20px 18px 22px;
+  overflow-x: auto;
+  color: #e3ebe5;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.8;
+}
+.code-card .c { color: #8da09c; }
+.code-card .k { color: var(--route); }
+.code-card .s { color: #f1c58f; }
+.pages-note {
+  display: flex;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 12px 14px;
+  color: var(--ink-soft);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--route-deep);
+  border-radius: 0 4px 4px 0;
+  font-size: 12.5px;
+}
+.pages-note code { font-family: var(--mono); font-size: 11.5px; }
+
+/* Footer */
+.site-foot { border-top: 1px solid var(--line); }
+.site-foot .wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 24px;
+  padding: 24px 0 30px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.site-foot p { margin: 0; max-width: 680px; }
+.site-foot a { color: var(--ink-soft); font-weight: 600; }
+
+@media (max-width: 980px) {
+  .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 30px; align-items: start; }
+  .hero-card { max-width: 560px; }
+  .features-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-grid, .start-grid { grid-template-columns: minmax(0, 1fr); }
+  .app-shell { grid-template-columns: minmax(0, 1fr); }
+  .app-side { border-right: 0; border-bottom: 1px solid var(--line); }
+  .side-nav { max-height: none; overflow: visible; }
+  .app-article { max-height: none; }
+  .head-nav a:not(.head-cta) { display: none; }
+}
+
+@media (max-width: 620px) {
+  .wrap { width: min(1180px, calc(100% - 32px)); }
+  section { padding-top: 54px; }
+  .hero { padding-top: 38px; }
+  .features-grid { grid-template-columns: minmax(0, 1fr); }
+  .app-article { padding: 22px 18px 26px; }
+  .app-badge { display: none; }
+  .admin-body { padding: 18px 16px 20px; }
+  .bars { gap: 6px; }
+  .meter-list li { grid-template-columns: 82px minmax(0, 1fr) 34px; }
+  .vote-stats { margin-left: 0; width: 100%; }
+  .brand-copy small { display: none; }
+  .site-head .wrap { min-height: 58px; }
+  .head-cta { height: 34px; padding: 0 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+</style>
+</head>
+<body id="top">
+<a class="skip-link" href="#demo">Перейти к демонстрации</a>
+
+<header class="site-head">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Страница самопомощи — наверх">
+      <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+      <span class="brand-copy"><strong>Самопомощь</strong><small>Демо базы знаний</small></span>
+    </a>
+    <nav class="head-nav" aria-label="Разделы страницы">
+      <a href="#demo">Демо</a>
+      <a href="#features">Возможности</a>
+      <a href="#admin">Админка</a>
+      <a href="#start">Запуск</a>
+      <a class="head-cta" href="#start">Запустить у себя</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div>
+        <p class="eyebrow">Демо · база знаний на PHP 8.5</p>
+        <h1 id="hero-title">Инструкции, которые легко найти и <mark>не стыдно поддерживать</mark>.</h1>
+        <p class="lead">Внутренняя страница самопомощи для сотрудников: понятные статьи, быстрый поиск, обратная связь и редактор, в котором удобно работать без разработчика. Один PHP-файл, никаких баз данных и внешних библиотек.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#demo">Открыть интерактивное демо <span aria-hidden="true">↓</span></a>
+          <a class="btn btn-ghost" href="#start">Как запустить</a>
+        </div>
+        <ul class="chips" aria-label="Особенности проекта">
+          <li>PHP 8.5</li>
+          <li>Markdown</li>
+          <li>Без Composer и CDN</li>
+          <li>Данные в файлах</li>
+          <li>Роли и журнал действий</li>
+        </ul>
+      </div>
+      <aside class="hero-card" aria-label="Кратко о демо">
+        <p class="hero-card-label"><span class="status-dot" aria-hidden="true"></span> Демо-стенд</p>
+        <ul class="hero-facts">
+          <li><span>Статей в демо</span><strong>6</strong></li>
+          <li><span>Разделов</span><strong>3</strong></li>
+          <li><span>Поиск и оценки</span><strong>работают</strong></li>
+          <li><span>Нужен сервер</span><strong>нет</strong></li>
+        </ul>
+        <p class="hero-card-note">Эта страница — статическая витрина для GitHub Pages. Рабочее приложение запускается локально или на сервере с PHP. Все статьи, адреса и показатели ниже вымышлены.</p>
+      </aside>
+    </div>
+  </section>
+
+  <section id="demo" aria-labelledby="demo-title">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Попробуйте</p>
+        <h2 id="demo-title">Так выглядит справочник</h2>
+        <p>Переключайте статьи, ищите по словам и оценивайте материалы. Всё работает прямо на этой странице, без сервера.</p>
+      </div>
+
+      <div class="app-window">
+        <div class="app-bar">
+          <span class="app-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="app-url" id="app-url">help.local/?page=kak-oformit-zayavku</span>
+          <span class="app-badge">Демо</span>
+        </div>
+        <div class="app-shell">
+          <aside class="app-side" aria-label="Навигация по демо-статьям">
+            <div class="side-title">
+              <span>СПРАВОЧНИК</span>
+              <small id="page-count"></small>
+            </div>
+            <label class="search-field">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg>
+              <input type="search" id="demo-search" placeholder="Найти инструкцию" autocomplete="off" aria-label="Поиск по демо-статьям" aria-controls="side-nav">
+              <kbd>/</kbd>
+            </label>
+            <nav class="side-nav" id="side-nav" aria-label="Статьи демо-справочника"></nav>
+            <p class="side-empty" id="side-empty" hidden>По запросу ничего не найдено. Попробуйте другое слово.</p>
+            <div class="side-foot"><span class="status-dot" aria-hidden="true"></span> Локальная база знаний</div>
+          </aside>
+          <article class="app-article" id="app-article" aria-live="polite"></article>
+        </div>
+      </div>
+      <p class="demo-caption">Все совпадения с реальными организациями, адресами и сотрудниками случайны.</p>
+    </div>
+  </section>
+
+  <section id="features" aria-labelledby="features-title">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Возможности</p>
+        <h2 id="features-title">Всё, что нужно для живой базы знаний</h2>
+        <p>Редактор, читатели и администратор получают каждый своё — без установки тяжёлых систем.</p>
+      </div>
+      <div class="features-grid">
+        <article class="feature">
+          <span class="feature-num" aria-hidden="true">01</span>
+          <h3>Markdown и живой предпросмотр</h3>
+          <p>Панель форматирования, шаблоны инструкций, вставка вложений и значков, таблицы, оглавление и черновики, которые сохраняются в браузере и на сервере.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-num" aria-hidden="true">02</span>
+          <h3>История версий и защита от конфликтов</h3>
+          <p>До 50 версий каждой статьи, сравнение с текущей и восстановление. Если статью одновременно правили двое, откроется экран конфликта с автоматическим слиянием.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-num" aria-hidden="true">03</span>
+          <h3>Роли, вход и журнал действий</h3>
+          <p>Администратор и редактор, защита от перебора пароля, завершение чужих сеансов, журнал входов и правок с нормализованным клиентом вместо сырого User-Agent.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-num" aria-hidden="true">04</span>
+          <h3>Вложения и импорт страниц</h3>
+          <p>Изображения, видео, PDF и презентации PPT/PPTX с конвертацией через LibreOffice. Страницу по URL можно превратить в черновик статьи вместе с картинками.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-num" aria-hidden="true">05</span>
+          <h3>Обратная связь и актуальность</h3>
+          <p>Читатели голосуют «помогло / не помогло» и оставляют комментарии. Редактор видит очередь проверки, сроки «актуально до» и может архивировать отработанные отзывы.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-num" aria-hidden="true">06</span>
+          <h3>Поиск, разделы и навигация</h3>
+          <p>Поиск с фрагментами и синонимами, закреплённые статьи, разделы с собственным порядком, обратные ссылки, проверка битых ссылок и подсказки для администратора.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="admin" aria-labelledby="admin-title">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Для администратора</p>
+        <h2 id="admin-title">Понятная сводка вместо сырых логов</h2>
+        <p>Просмотры, оценки, устройства читателей и вопросы, требующие ответа, собраны на одном экране.</p>
+      </div>
+      <div class="admin-window">
+        <div class="app-bar">
+          <span class="app-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="app-url">help.local/?action=admin</span>
+          <span class="app-badge">Макет</span>
+        </div>
+        <div class="admin-body">
+          <div class="admin-top">
+            <h3>Обзор справочника</h3>
+            <p>Демо-данные · обновлено сегодня</p>
+          </div>
+          <div class="stat-grid">
+            <div class="stat"><span>Просмотров за 7 дней</span><strong>1 284</strong><small>+12% к прошлой неделе</small></div>
+            <div class="stat"><span>Оценка «помогло»</span><strong>91%</strong><small>46 отзывов</small></div>
+            <div class="stat"><span>Требуют проверки</span><strong>2</strong><small>одна просрочена</small></div>
+            <div class="stat"><span>Открытий с телефонов</span><strong>31%</strong><small>смартфоны и планшеты</small></div>
+          </div>
+          <div class="admin-grid">
+            <div class="admin-card">
+              <h4>Просмотры по дням недели</h4>
+              <div class="bars" role="img" aria-label="Столбчатая диаграмма просмотров: понедельник 142, вторник 168, среда 155, четверг 197, пятница 228, суббота 119, воскресенье 275">
+                <div class="bar-col"><b>275</b><div class="bar" style="height:100%"></div><em>Вс</em></div>
+                <div class="bar-col"><b>228</b><div class="bar" style="height:83%"></div><em>Пт</em></div>
+                <div class="bar-col"><b>197</b><div class="bar" style="height:72%"></div><em>Чт</em></div>
+                <div class="bar-col"><b>168</b><div class="bar" style="height:61%"></div><em>Вт</em></div>
+                <div class="bar-col"><b>155</b><div class="bar" style="height:56%"></div><em>Ср</em></div>
+                <div class="bar-col"><b>142</b><div class="bar" style="height:52%"></div><em>Пн</em></div>
+                <div class="bar-col"><b>119</b><div class="bar" style="height:43%"></div><em>Сб</em></div>
+              </div>
+              <h4 style="margin-top:18px">Устройства читателей</h4>
+              <ul class="meter-list">
+                <li><span>Компьютер</span><span class="meter"><i style="width:69%"></i></span><strong>69%</strong></li>
+                <li><span>Смартфон</span><span class="meter"><i style="width:26%"></i></span><strong>26%</strong></li>
+                <li><span>Планшет</span><span class="meter"><i style="width:5%"></i></span><strong>5%</strong></li>
+              </ul>
+            </div>
+            <div class="admin-card">
+              <h4>Последние отзывы</h4>
+              <ul class="feedback-list">
+                <li><div><strong>Как оформить заявку в поддержку</strong><small>«Не нашёл, где указать номер кабинета»</small></div><span class="pill pill-work">В работе</span></li>
+                <li><div><strong>Доступ к рабочей почте</strong><small>«Помогло, но пришлось перезаходить»</small></div><span class="pill pill-new">Новый</span></li>
+                <li><div><strong>Печать и сканирование</strong><small>«Добавьте модель принтера в пример»</small></div><span class="pill pill-done">Завершён</span></li>
+              </ul>
+              <p class="admin-note">В рабочей версии здесь же видны архив отзывов, жалобы без ответа, просроченные статьи и журнал действий.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="admin-note" style="text-align:center">Цифры и отзывы на макете придуманы для наглядности.</p>
+    </div>
+  </section>
+
+  <section id="start" aria-labelledby="start-title">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Запуск</p>
+        <h2 id="start-title">Работает из коробки за пару минут</h2>
+        <p>Нужен только PHP 8.5. Ни базы данных, ни сборки, ни внешних пакетов.</p>
+      </div>
+      <div class="start-grid">
+        <div>
+          <ol class="steps">
+            <li>
+              <h3>Установите PHP 8.5</h3>
+              <p>Для импорта по HTTPS пригодятся расширения <code>openssl</code> или <code>curl</code>; <code>zip</code> включает резервную копию архивом. Скрипты запуска сами подхватят расширения рядом с PHP.</p>
+            </li>
+            <li>
+              <h3>Запустите локальный сервер</h3>
+              <p>В Windows — <code>run.bat</code>, в Linux и macOS — <code>./run.sh</code>. Сервер слушает только <code>127.0.0.1:8080</code>.</p>
+            </li>
+            <li>
+              <h3>Создайте администратора</h3>
+              <p>Откройте <code>http://127.0.0.1:8080/</code>, задайте логин и пароль длиной от 12 символов. Демо-статьи уже на месте — их можно править или удалить.</p>
+            </li>
+            <li>
+              <h3>Опубликуйте демо-страницу</h3>
+              <p>В настройках репозитория на GitHub включите Pages с источником «Deploy from a branch» и папкой <code>/docs</code>.</p>
+            </li>
+          </ol>
+          <div class="tree" aria-label="Структура проекта">
+            <b>public/</b> — приложение: index.php, assets/app.css, assets/app.js<br>
+            <b>data/</b> — демо-статьи, настройки и страницы (данные появляются при работе)<br>
+            <b>docs/</b> — эта демо-страница для GitHub Pages<br>
+            <b>tools/</b> — генератор хеша пароля<br>
+            <b>run.bat, run.sh</b> — локальный запуск
+          </div>
+          <p class="pages-note"><span aria-hidden="true">↗</span><span>После публикации страница будет доступна по адресу <code>https://&lt;username&gt;.github.io/&lt;repo&gt;/</code>. Ссылку на исходный код можно добавить в подвал — она появится автоматически, если страница открыта с GitHub Pages.</span></p>
+        </div>
+        <div class="code-card">
+          <div class="code-head"><span>терминал</span><span>PHP 8.5</span></div>
+<pre><span class="c"># Windows</span>
+<span class="k">run.bat</span>
+
+<span class="c"># Linux / macOS</span>
+chmod +x run.sh
+<span class="k">./run.sh</span>
+
+<span class="c"># Откройте в браузере</span>
+<span class="s">http://127.0.0.1:8080/</span>
+
+<span class="c"># Демо-страница для GitHub Pages</span>
+<span class="c"># Settings → Pages → branch /docs</span></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <p>Демонстрационная страница проекта «Страница самопомощи». Статьи, адреса, отзывы и показатели вымышлены. Рабочая версия — PHP 8.5 без внешних зависимостей.</p>
+    <a id="repo-link" href="https://github.com/" hidden>Исходный код на GitHub ↗</a>
+  </div>
+</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  var categories = ['Начало работы', 'Сервисы', 'Оборудование'];
+
+  var articles = [
+    {
+      slug: 'kak-oformit-zayavku',
+      title: 'Как оформить заявку в поддержку',
+      category: 'Начало работы',
+      pinned: true,
+      updated: '19.12.2026',
+      helpful: 23,
+      unhelpful: 1,
+      html: [
+        '<p>Если не получается войти в сервис, не работает оборудование или нужен новый доступ, отправьте заявку в службу поддержки. Чем точнее описание, тем быстрее решится вопрос.</p>',
+        '<h2 id="kuda">Куда обратиться</h2>',
+        '<ul>',
+        '<li><strong>Почта:</strong> <a href="mailto:help@example.com">help@example.com</a></li>',
+        '<li><strong>Портал заявок:</strong> <a href="https://portal.example.com/" target="_blank" rel="noopener noreferrer">portal.example.com</a></li>',
+        '<li><strong>Телефон:</strong> доб. 1000</li>',
+        '</ul>',
+        '<p>Заявку может отправить любой сотрудник. Руководитель отдела подтверждает запросы на доступ к рабочим системам.</p>',
+        '<h2 id="chto">Что указать в заявке</h2>',
+        '<ol>',
+        '<li>ФИО и подразделение.</li>',
+        '<li>Контактный телефон и номер кабинета.</li>',
+        '<li>Название сервиса или устройства.</li>',
+        '<li>Что именно происходит и как давно.</li>',
+        '<li>Текст ошибки — если он есть на экране.</li>',
+        '</ol>',
+        '<blockquote><p>Не отправляйте в заявке пароли и коды подтверждения. Сотрудник поддержки никогда их не запрашивает.</p></blockquote>',
+        '<h2 id="situacii">Типовые ситуации</h2>',
+        '<div class="table-wrap"><table>',
+        '<thead><tr><th>Ситуация</th><th>Что проверить в первую очередь</th></tr></thead>',
+        '<tbody>',
+        '<tr><td>Нет доступа к почте</td><td>Логин, раскладка клавиатуры, Caps Lock</td></tr>',
+        '<tr><td>Не подключается сеть</td><td>Кабель, индикатор порта, перезагрузка</td></tr>',
+        '<tr><td>Не печатает принтер</td><td>Бумага, картридж, выбор принтера</td></tr>',
+        '<tr><td>Нужен пропуск гостю</td><td>ФИО гостя, дата визита, встречающий</td></tr>',
+        '<tr><td>Забыт пароль</td><td>Код подтверждения, требования к паролю</td></tr>',
+        '</tbody></table></div>',
+        '<p>Подробные инструкции: <a href="#" data-goto="dostup-k-pochte">Доступ к рабочей почте</a>, <a href="#" data-goto="podklyuchenie-k-seti">Подключение к рабочей сети</a>, <a href="#" data-goto="pechat-i-skanirovanie">Печать и сканирование документов</a>, <a href="#" data-goto="zakaz-propuska">Заказ пропуска для гостя</a> и <a href="#" data-goto="vosstanovlenie-parolya">Восстановление пароля</a>.</p>',
+        '<h2 id="sroki">Сроки ответа</h2>',
+        '<p>Поддержка отвечает в течение рабочего дня. Заявки с пометкой «Срочно» берутся в работу в первую очередь, если остановлена работа отдела.</p>'
+      ].join('')
+    },
+    {
+      slug: 'zakaz-propuska',
+      title: 'Заказ пропуска для гостя',
+      category: 'Начало работы',
+      pinned: false,
+      updated: '16.12.2026',
+      helpful: 14,
+      unhelpful: 0,
+      html: [
+        '<p>Пропуск нужен подрядчикам, гостям мероприятий и сотрудникам других подразделений.</p>',
+        '<h2 id="chto-podgotovit">Что подготовить</h2>',
+        '<ul>',
+        '<li>ФИО гостя полностью.</li>',
+        '<li>Название организации.</li>',
+        '<li>Дату и время визита.</li>',
+        '<li>ФИО и телефон встречающего сотрудника.</li>',
+        '<li>Номер кабинета.</li>',
+        '</ul>',
+        '<h2 id="kak-zakazat">Как заказать</h2>',
+        '<ol>',
+        '<li>Создайте заявку на <a href="https://portal.example.com/" target="_blank" rel="noopener noreferrer">портале</a> не позднее чем за день до визита.</li>',
+        '<li>Укажите тему «Гостевой пропуск».</li>',
+        '<li>Дождитесь письма с подтверждением.</li>',
+        '<li>Передайте гостю QR-код или назовите номер пропуска.</li>',
+        '</ol>',
+        '<h2 id="v-den-visita">В день визита</h2>',
+        '<p>Встречающий сотрудник встречает гостя у ресепшена и предъявляет служебный пропуск. Если планы изменились, отмените заявку или перенесите время.</p>',
+        '<p>Общие правила обращения описаны в статье <a href="#" data-goto="kak-oformit-zayavku">Как оформить заявку в поддержку</a>.</p>'
+      ].join('')
+    },
+    {
+      slug: 'dostup-k-pochte',
+      title: 'Доступ к рабочей почте',
+      category: 'Сервисы',
+      pinned: false,
+      updated: '11.12.2026',
+      helpful: 18,
+      unhelpful: 2,
+      html: [
+        '<p>Рабочая почта нужна для переписки с коллегами и партнёрами. Доступ выдаётся после создания учётной записи.</p>',
+        '<h2 id="pervyy-vhod">Первый вход</h2>',
+        '<ol>',
+        '<li>Откройте <a href="https://mail.example.com/" target="_blank" rel="noopener noreferrer">веб-почту</a>.</li>',
+        '<li>Введите логин и временный пароль из письма о приёме на работу.</li>',
+        '<li>Смените пароль при первом входе.</li>',
+        '</ol>',
+        '<h2 id="telefon">Настройка на телефоне</h2>',
+        '<ul>',
+        '<li>Сервер: <code>mail.example.com</code></li>',
+        '<li>Протокол: IMAP</li>',
+        '<li>Порт: <code>993</code>, шифрование TLS</li>',
+        '<li>Логин: адрес почты целиком</li>',
+        '</ul>',
+        '<h2 id="parol-ne-podhodit">Если пароль не подходит</h2>',
+        '<p>Проверьте раскладку клавиатуры и Caps Lock. Если войти всё равно не удаётся, создайте заявку по инструкции <a href="#" data-goto="kak-oformit-zayavku">Как оформить заявку в поддержку</a>.</p>'
+      ].join('')
+    },
+    {
+      slug: 'vosstanovlenie-parolya',
+      title: 'Восстановление пароля',
+      category: 'Сервисы',
+      pinned: false,
+      updated: '08.12.2026',
+      helpful: 9,
+      unhelpful: 1,
+      html: [
+        '<p>Пароль от рабочей учётной записи можно сменить самостоятельно или через поддержку.</p>',
+        '<h2 id="samostoyatelno">Самостоятельная смена</h2>',
+        '<ol>',
+        '<li>Откройте страницу входа в рабочие сервисы.</li>',
+        '<li>Нажмите «Забыли пароль?».</li>',
+        '<li>Введите логин и код из SMS или приложения-аутентификатора.</li>',
+        '<li>Придумайте новый пароль длиной не менее 12 символов.</li>',
+        '</ol>',
+        '<h2 id="trebovaniya">Требования к паролю</h2>',
+        '<ul>',
+        '<li>Не короче 12 символов.</li>',
+        '<li>Не содержит имя, фамилию или логин.</li>',
+        '<li>Не совпадает с одним из пяти прошлых паролей.</li>',
+        '</ul>',
+        '<blockquote><p>Пароль не стоит записывать на стикеры и отправлять в мессенджерах. Лучше сохранить его в менеджере паролей.</p></blockquote>',
+        '<h2 id="ne-poluchilos">Если доступ восстановить не удалось</h2>',
+        '<p>Создайте заявку «Сброс пароля» и приложите фото или скан документа, удостоверяющего личность. Подробности — в статье <a href="#" data-goto="kak-oformit-zayavku">Как оформить заявку в поддержку</a>.</p>'
+      ].join('')
+    },
+    {
+      slug: 'podklyuchenie-k-seti',
+      title: 'Подключение к рабочей сети',
+      category: 'Оборудование',
+      pinned: false,
+      updated: '29.11.2026',
+      helpful: 11,
+      unhelpful: 3,
+      html: [
+        '<p>Проводная сеть работает автоматически: адрес выдаётся по DHCP. Обычно ничего настраивать не нужно.</p>',
+        '<h2 id="propala-set">Если сеть пропала</h2>',
+        '<ol>',
+        '<li>Проверьте кабель: он должен щёлкнуть в разъёме до конца.</li>',
+        '<li>Посмотрите на индикатор рядом с сетевым портом — он должен гореть.</li>',
+        '<li>Перезагрузите компьютер.</li>',
+        '<li>Проверьте адрес командой <code>ipconfig</code> в командной строке.</li>',
+        '</ol>',
+        '<h2 id="wifi">Wi-Fi для служебных ноутбуков</h2>',
+        '<ul>',
+        '<li>Сеть: <code>OFFICE-WIFI</code></li>',
+        '<li>Авторизация: доменный логин и пароль</li>',
+        '<li>Гостевой Wi-Fi выдаётся вместе с пропуском: <a href="#" data-goto="zakaz-propuska">Заказ пропуска</a></li>',
+        '</ul>',
+        '<h2 id="chto-prilozhit">Что приложить к заявке</h2>',
+        '<p>Если после перезагрузки сеть не появилась, приложите к заявке результат команды <code>ipconfig /all</code>. Порядок обращения описан в статье <a href="#" data-goto="kak-oformit-zayavku">Как оформить заявку в поддержку</a>.</p>'
+      ].join('')
+    },
+    {
+      slug: 'pechat-i-skanirovanie',
+      title: 'Печать и сканирование документов',
+      category: 'Оборудование',
+      pinned: false,
+      updated: '24.11.2026',
+      helpful: 7,
+      unhelpful: 1,
+      html: [
+        '<h2 id="pechat">Печать</h2>',
+        '<ol>',
+        '<li>Откройте документ и нажмите <strong>Печать</strong>.</li>',
+        '<li>Выберите принтер своего этажа.</li>',
+        '<li>Проверьте формат бумаги: по умолчанию — <strong>A4</strong>.</li>',
+        '<li>Заберите распечатку из лотка.</li>',
+        '</ol>',
+        '<h2 id="skanirovanie">Сканирование</h2>',
+        '<ul>',
+        '<li>Положите документ в автоподатчик лицевой стороной вверх.</li>',
+        '<li>Выберите на панели принтера «Сканировать в почту».</li>',
+        '<li>Укажите свой рабочий адрес из <a href="#" data-goto="dostup-k-pochte">рабочей почты</a>.</li>',
+        '</ul>',
+        '<h2 id="problemy">Частые проблемы</h2>',
+        '<div class="table-wrap"><table>',
+        '<thead><tr><th>Что видно</th><th>Что сделать</th></tr></thead>',
+        '<tbody>',
+        '<tr><td>«Нет бумаги»</td><td>Добавить бумагу в лоток</td></tr>',
+        '<tr><td>Листы идут бледные</td><td>Заменить картридж</td></tr>',
+        '<tr><td>Принтер не в списке</td><td>Перезагрузить компьютер и проверить сеть</td></tr>',
+        '</tbody></table></div>',
+        '<p>Если принтер по-прежнему недоступен, оформите заявку: <a href="#" data-goto="kak-oformit-zayavku">Как оформить заявку в поддержку</a>.</p>'
+      ].join('')
+    }
+  ];
+
+  var bySlug = {};
+  var searchIndex = {};
+  articles.forEach(function (article) {
+    bySlug[article.slug] = article;
+    var temp = document.createElement('div');
+    temp.innerHTML = article.html;
+    searchIndex[article.slug] = (article.title + ' ' + article.category + ' ' + (temp.textContent || '')).toLowerCase();
+  });
+
+  var votes = {};
+  articles.forEach(function (article) {
+    votes[article.slug] = { vote: null, helpful: article.helpful, unhelpful: article.unhelpful };
+  });
+
+  var activeSlug = articles[0].slug;
+  var sideNav = document.getElementById('side-nav');
+  var articleEl = document.getElementById('app-article');
+  var searchInput = document.getElementById('demo-search');
+  var sideEmpty = document.getElementById('side-empty');
+  var pageCount = document.getElementById('page-count');
+  var appUrl = document.getElementById('app-url');
+
+  function plural(n, one, few, many) {
+    var mod10 = n % 10;
+    var mod100 = n % 100;
+    if (mod10 === 1 && mod100 !== 11) return one;
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+    return many;
+  }
+
+  function renderSidebar() {
+    var query = (searchInput.value || '').trim().toLowerCase();
+    var matched = articles.filter(function (article) {
+      return query === '' || searchIndex[article.slug].indexOf(query) !== -1;
+    });
+    pageCount.textContent = matched.length + ' ' + plural(matched.length, 'статья', 'статьи', 'статей');
+    sideNav.innerHTML = '';
+    sideEmpty.hidden = matched.length > 0;
+
+    var groups = [];
+    var pinned = matched.filter(function (article) { return article.pinned; });
+    if (pinned.length > 0) groups.push({ title: 'Закреплено', items: pinned });
+    categories.forEach(function (category) {
+      var items = matched.filter(function (article) { return !article.pinned && article.category === category; });
+      if (items.length > 0) groups.push({ title: category, items: items });
+    });
+
+    groups.forEach(function (group) {
+      var wrap = document.createElement('div');
+      wrap.className = 'side-group';
+      var title = document.createElement('p');
+      title.className = 'side-group-title';
+      title.textContent = group.title;
+      wrap.appendChild(title);
+      group.items.forEach(function (article) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'page-link' + (article.slug === activeSlug ? ' is-active' : '') + (article.pinned ? ' is-pinned' : '');
+        button.setAttribute('data-slug', article.slug);
+        if (article.slug === activeSlug) button.setAttribute('aria-current', 'page');
+        var mark = document.createElement('span');
+        mark.className = 'page-link-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        var label = document.createElement('span');
+        label.textContent = article.title;
+        button.appendChild(mark);
+        button.appendChild(label);
+        button.addEventListener('click', function () {
+          openArticle(article.slug, true);
+        });
+        wrap.appendChild(button);
+      });
+      sideNav.appendChild(wrap);
+    });
+  }
+
+  function renderArticle() {
+    var article = bySlug[activeSlug];
+    var state = votes[activeSlug];
+    articleEl.innerHTML = [
+      '<p class="breadcrumb"><a href="#demo" data-home>Главная</a><span>/</span>' + article.category + '</p>',
+      '<h1>' + article.title + '</h1>',
+      '<p class="article-meta">Инструкция · база знаний · обновлено ' + article.updated + ', demo-editor</p>',
+      '<div class="article-body">' + article.html + '</div>',
+      '<div class="article-end"><span class="end-mark" aria-hidden="true">✓</span><p style="margin:0">Это всё по этой теме</p></div>',
+      '<section class="feedback" aria-label="Оценка статьи">',
+      '<h2>Статья помогла?</h2>',
+      '<p>Ваш голос поможет редактору понять, что улучшить.</p>',
+      '<div class="vote-row">',
+      '<button class="vote-btn vote-up" type="button" data-vote="up" aria-pressed="' + (state.vote === 'up') + '">Да, помогла</button>',
+      '<button class="vote-btn vote-down" type="button" data-vote="down" aria-pressed="' + (state.vote === 'down') + '">Нет, нужна доработка</button>',
+      '<span class="vote-stats">Плюсы <strong data-helpful>' + state.helpful + '</strong> · Минусы <strong data-unhelpful>' + state.unhelpful + '</strong></span>',
+      '</div>',
+      '<p class="vote-status" role="status" aria-live="polite" data-vote-status></p>',
+      '</section>'
+    ].join('');
+    appUrl.textContent = 'help.local/?page=' + article.slug;
+    articleEl.scrollTop = 0;
+  }
+
+  function updateVoteUi(statusText) {
+    var state = votes[activeSlug];
+    articleEl.querySelectorAll('[data-vote]').forEach(function (button) {
+      button.setAttribute('aria-pressed', String(button.getAttribute('data-vote') === state.vote));
+    });
+    var helpful = articleEl.querySelector('[data-helpful]');
+    var unhelpful = articleEl.querySelector('[data-unhelpful]');
+    if (helpful) helpful.textContent = String(state.helpful);
+    if (unhelpful) unhelpful.textContent = String(state.unhelpful);
+    var status = articleEl.querySelector('[data-vote-status]');
+    if (status && typeof statusText === 'string') status.textContent = statusText;
+  }
+
+  function handleVote(direction) {
+    var state = votes[activeSlug];
+    var articleElStatus = '';
+    if (state.vote === direction) {
+      if (direction === 'up') state.helpful -= 1; else state.unhelpful -= 1;
+      state.vote = null;
+      articleElStatus = 'Голос отменён.';
+    } else {
+      if (state.vote === 'up') state.helpful -= 1;
+      if (state.vote === 'down') state.unhelpful -= 1;
+      if (direction === 'up') state.helpful += 1; else state.unhelpful += 1;
+      state.vote = direction;
+      articleElStatus = direction === 'up' ? 'Спасибо! Мы рады, что статья помогла.' : 'Спасибо! Редактор увидит ваш голос и доработает статью.';
+    }
+    updateVoteUi(articleElStatus);
+  }
+
+  function openArticle(slug, scrollToTop) {
+    if (!bySlug[slug]) return;
+    activeSlug = slug;
+    renderSidebar();
+    renderArticle();
+    if (scrollToTop) {
+      var top = document.getElementById('demo').getBoundingClientRect().top + window.pageYOffset - 12;
+      window.scrollTo({ top: top, behavior: 'smooth' });
+    }
+  }
+
+  articleEl.addEventListener('click', function (event) {
+    var goto = event.target.closest('[data-goto]');
+    if (goto) {
+      event.preventDefault();
+      openArticle(goto.getAttribute('data-goto'), true);
+      return;
+    }
+    var home = event.target.closest('[data-home]');
+    if (home) {
+      event.preventDefault();
+      openArticle(articles[0].slug, true);
+      return;
+    }
+    var voteButton = event.target.closest('[data-vote]');
+    if (voteButton) {
+      handleVote(voteButton.getAttribute('data-vote'));
+    }
+  });
+
+  searchInput.addEventListener('input', renderSidebar);
+  searchInput.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+      searchInput.value = '';
+      renderSidebar();
+      searchInput.blur();
+    }
+    if (event.key === 'Enter') {
+      var first = sideNav.querySelector('.page-link');
+      if (first) openArticle(first.getAttribute('data-slug'), true);
+    }
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
+    var target = event.target;
+    var tag = target && target.tagName ? target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (target && target.isContentEditable)) return;
+    event.preventDefault();
+    var demo = document.getElementById('demo');
+    if (demo.getBoundingClientRect().top > window.innerHeight * 0.6) {
+      demo.scrollIntoView({ behavior: 'smooth' });
+    }
+    searchInput.focus({ preventScroll: true });
+  });
+
+  renderSidebar();
+  renderArticle();
+
+  var repoLink = document.getElementById('repo-link');
+  if (repoLink && /\.github\.io$/i.test(window.location.hostname)) {
+    var owner = window.location.hostname.split('.')[0];
+    var segment = window.location.pathname.split('/').filter(Boolean)[0];
+    if (segment) {
+      repoLink.href = 'https://github.com/' + owner + '/' + segment;
+      repoLink.hidden = false;
+    }
+  }
+})();
+</script>
+</body>
+</html>

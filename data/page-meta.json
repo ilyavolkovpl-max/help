@@ -1,0 +1,46 @@
+{
+    "pages": {
+        "kak-oformit-zayavku": {
+            "category": "Начало работы",
+            "pinned": true,
+            "width": "",
+            "updated_at": 1797664200,
+            "updated_by": "demo-editor"
+        },
+        "zakaz-propuska": {
+            "category": "Начало работы",
+            "pinned": false,
+            "width": "",
+            "updated_at": 1797420000,
+            "updated_by": "demo-editor"
+        },
+        "dostup-k-pochte": {
+            "category": "Сервисы",
+            "pinned": false,
+            "width": "",
+            "updated_at": 1796967000,
+            "updated_by": "demo-editor"
+        },
+        "vosstanovlenie-parolya": {
+            "category": "Сервисы",
+            "pinned": false,
+            "width": "",
+            "updated_at": 1796720700,
+            "updated_by": "demo-editor"
+        },
+        "podklyuchenie-k-seti": {
+            "category": "Оборудование",
+            "pinned": false,
+            "width": "",
+            "updated_at": 1796280000,
+            "updated_by": "demo-editor"
+        },
+        "pechat-i-skanirovanie": {
+            "category": "Оборудование",
+            "pinned": false,
+            "width": "",
+            "updated_at": 1796098500,
+            "updated_by": "demo-editor"
+        }
+    }
+}

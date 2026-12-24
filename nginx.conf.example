@@ -1,0 +1,35 @@
+server {
+    listen 80;
+    server_name help.example.local;
+
+    # Point the document root only at public/; keep data/ outside the web root.
+    root /srv/help/public;
+    index index.php;
+    client_max_body_size 1050m;
+    client_body_timeout 1800s;
+    send_timeout 1800s;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "same-origin" always;
+    # frame-ancestors 'self' разрешает встраивать PDF-презентации в iframe на этом же сайте.
+    # Значение 'none' заблокирует встроенный просмотр PPTX/PDF.
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src 'self'; frame-ancestors 'self'" always;
+
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param SCRIPT_NAME $fastcgi_script_name;
+        fastcgi_pass unix:/run/php/php8.5-fpm.sock;
+        fastcgi_send_timeout 1800s;
+        fastcgi_read_timeout 1800s;
+    }
+
+    location ~ /\. {
+        deny all;
+    }
+}

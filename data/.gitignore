@@ -1,0 +1,37 @@
+# Пользователи и доступ
+users.json
+users.lock
+
+# Настройки и ссылки, которые меняются при работе сайта
+site-links.json
+site-links.lock
+*.lock
+
+# Отзывы и статистика
+feedback.jsonl
+feedback-archive.jsonl
+feedback-stats.json
+feedback-status.json
+feedback-throttle.json
+page-views.json
+login-attempts.json
+
+# Журналы и поиск
+audit.jsonl
+search-log.jsonl
+search-synonyms.json
+
+# Служебные файлы и резервные копии
+.staging-cleanup
+.articles-migrated
+upload-meta.json
+cacert.pem
+ca-bundle.crt
+backup/
+drafts/
+history/
+pages/
+staging/
+uploads/
+icons/
+icon-sets.json

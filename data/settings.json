@@ -1,0 +1,43 @@
+{
+    "default_page": "kak-oformit-zayavku",
+    "article_width": "wide",
+    "fonts": {
+        "article": {
+            "family": "segoe",
+            "size": 15
+        },
+        "h1": {
+            "family": "segoe",
+            "size": 52
+        },
+        "h2": {
+            "family": "segoe",
+            "size": 20
+        },
+        "h3": {
+            "family": "segoe",
+            "size": 16
+        },
+        "menu": {
+            "family": "segoe",
+            "size": 14
+        },
+        "button": {
+            "family": "segoe",
+            "size": 12
+        },
+        "caption": {
+            "family": "segoe",
+            "size": 11
+        },
+        "code": {
+            "family": "consolas",
+            "size": 13
+        }
+    },
+    "category_order": [
+        "Начало работы",
+        "Сервисы",
+        "Оборудование"
+    ]
+}
