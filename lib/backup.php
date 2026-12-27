@@ -1,0 +1,384 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * Backup archive validation and restore helpers. Works both for the web
+ * restore form and tools/restore-backup.php.
+ */
+
+const BACKUP_ALLOWED_TOP_LEVEL = [
+    'articles', 'pages', 'uploads', 'icons', 'staging', 'history', 'drafts',
+    'settings.json', 'page-meta.json', 'site-links.json', 'icon-sets.json',
+    'upload-meta.json', 'users.json', 'search-synonyms.json', 'redirects.json',
+    'feedback.jsonl', 'feedback-archive.jsonl', 'feedback-stats.json', 'feedback-status.json',
+    'feedback-throttle.json', 'page-views.json', 'audit.jsonl', 'search-log.jsonl',
+];
+const BACKUP_MAX_ENTRIES = 50000;
+const BACKUP_MAX_UNCOMPRESSED_BYTES = 2_000_000_000;
+const BACKUP_KEEP_COUNT = 5;
+
+function backupIsValidRelativePath(string $path): bool
+{
+    if ($path === '' || str_contains($path, "\0") || str_contains($path, '\\')) {
+        return false;
+    }
+    if (str_starts_with($path, '/') || preg_match('/^[a-zA-Z]:/', $path) === 1) {
+        return false;
+    }
+    foreach (explode('/', $path) as $segment) {
+        if ($segment === '' || $segment === '.' || $segment === '..') {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Inspect a ZIP archive and return the list of normalised data-relative paths.
+ * Throws RuntimeException when the archive is malformed or unsafe.
+ */
+function backupValidateZip(string $archive): array
+{
+    if (!class_exists('ZipArchive')) {
+        throw new RuntimeException('Модуль ZIP в PHP не включён — восстановление из ZIP недоступно.');
+    }
+    $zip = new ZipArchive();
+    if ($zip->open($archive) !== true) {
+        throw new RuntimeException('Не удалось открыть архив. Убедитесь, что это корректный ZIP-файл.');
+    }
+    $entries = [];
+    $totalBytes = 0;
+    try {
+        if ($zip->numFiles > BACKUP_MAX_ENTRIES) {
+            throw new RuntimeException('В архиве слишком много файлов.');
+        }
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $stat = $zip->statIndex($i);
+            if (!is_array($stat) || !isset($stat['name'])) {
+                continue;
+            }
+            $name = str_replace('\\', '/', (string) $stat['name']);
+            if (str_ends_with($name, '/')) {
+                $name = rtrim($name, '/');
+                if ($name === '') {
+                    continue;
+                }
+            }
+            if (!str_starts_with($name, 'data/')) {
+                throw new RuntimeException('Архив не похож на резервную копию: лишний путь «' . $name . '».');
+            }
+            $relative = substr($name, 5);
+            $top = explode('/', $relative)[0];
+            if (!in_array($top, BACKUP_ALLOWED_TOP_LEVEL, true)) {
+                continue;
+            }
+            if (!backupIsValidRelativePath($relative)) {
+                throw new RuntimeException('В архиве найден недопустимый путь: ' . $relative);
+            }
+            if (($stat['encryption_method'] ?? 0) !== 0) {
+                throw new RuntimeException('Зашифрованные архивы не поддерживаются.');
+            }
+            $totalBytes += (int) ($stat['size'] ?? 0);
+            if ($totalBytes > BACKUP_MAX_UNCOMPRESSED_BYTES) {
+                throw new RuntimeException('Архив слишком большой после распаковки.');
+            }
+            $entries[] = $relative;
+        }
+    } finally {
+        $zip->close();
+    }
+    if ($entries === []) {
+        throw new RuntimeException('В архиве не найдено данных приложения.');
+    }
+    return $entries;
+}
+
+/**
+ * Extract a validated archive into a clean temporary directory. Returns the
+ * directory containing the restored data files (without leading data/).
+ */
+function backupExtractZip(string $archive, string $targetDirectory): string
+{
+    $entries = backupValidateZip($archive);
+    if (!is_dir($targetDirectory) && !mkdir($targetDirectory, 0750, true) && !is_dir($targetDirectory)) {
+        throw new RuntimeException('Не удалось создать временный каталог для восстановления.');
+    }
+    $zip = new ZipArchive();
+    if ($zip->open($archive) !== true) {
+        throw new RuntimeException('Не удалось открыть архив.');
+    }
+    try {
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $stat = $zip->statIndex($i);
+            if (!is_array($stat) || !isset($stat['name'])) {
+                continue;
+            }
+            $name = str_replace('\\', '/', (string) $stat['name']);
+            if (!str_starts_with($name, 'data/')) {
+                continue;
+            }
+            $relative = substr(rtrim($name, '/'), 5);
+            if ($relative === '') {
+                continue;
+            }
+            $top = explode('/', $relative)[0];
+            if (!in_array($top, BACKUP_ALLOWED_TOP_LEVEL, true)) {
+                continue;
+            }
+            $target = $targetDirectory . '/' . $relative;
+            if (str_ends_with($name, '/')) {
+                if (!is_dir($target)) {
+                    @mkdir($target, 0750, true);
+                }
+                continue;
+            }
+            $parent = dirname($target);
+            if (!is_dir($parent) && !mkdir($parent, 0750, true) && !is_dir($parent)) {
+                throw new RuntimeException('Не удалось создать каталог: ' . $relative);
+            }
+            $stream = $zip->getStream($name);
+            if ($stream === false) {
+                throw new RuntimeException('Не удалось прочитать файл из архива: ' . $relative);
+            }
+            $out = fopen($target, 'wb');
+            if ($out === false) {
+                fclose($stream);
+                throw new RuntimeException('Не удалось записать файл: ' . $relative);
+            }
+            stream_copy_to_stream($stream, $out);
+            fclose($stream);
+            fclose($out);
+            @chmod($target, 0640);
+        }
+    } finally {
+        $zip->close();
+    }
+    return $targetDirectory;
+}
+
+function backupCopyTree(string $source, string $target): void
+{
+    if (!is_dir($source)) {
+        return;
+    }
+    if (!is_dir($target) && !mkdir($target, 0750, true) && !is_dir($target)) {
+        throw new RuntimeException('Не удалось создать каталог: ' . $target);
+    }
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($source, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::SELF_FIRST
+    );
+    foreach ($iterator as $item) {
+        $relative = substr($item->getPathname(), strlen($source) + 1);
+        $destination = $target . '/' . $relative;
+        if ($item->isDir()) {
+            if (!is_dir($destination)) {
+                @mkdir($destination, 0750, true);
+            }
+        } else {
+            $parent = dirname($destination);
+            if (!is_dir($parent)) {
+                @mkdir($parent, 0750, true);
+            }
+            if (!copy($item->getPathname(), $destination)) {
+                throw new RuntimeException('Не удалось скопировать файл: ' . $relative);
+            }
+            @chmod($destination, 0640);
+        }
+    }
+}
+
+/**
+ * Restore allowed data entries from an extracted directory into DATA_DIR.
+ * Creates a safety backup copy of the current data first when requested.
+ *
+ * @return array{files: int, safety_backup: string}
+ */
+function backupRestoreExtracted(string $extracted, string $dataDir, bool $safetyBackup = true): array
+{
+    $safety = '';
+    if ($safetyBackup) {
+        $backupDir = $dataDir . '/backup';
+        if (!is_dir($backupDir) && !mkdir($backupDir, 0750, true) && !is_dir($backupDir)) {
+            throw new RuntimeException('Не удалось создать каталог резервных копий.');
+        }
+        $safety = $backupDir . '/before-restore-' . date('Y-m-d-His');
+        backupCopyTree($dataDir . '/articles', $safety . '/articles');
+        backupCopyTree($dataDir . '/icons', $safety . '/icons');
+        foreach (['settings.json', 'page-meta.json', 'site-links.json', 'users.json', 'search-synonyms.json', 'redirects.json'] as $file) {
+            if (is_file($dataDir . '/' . $file)) {
+                @mkdir($safety, 0750, true);
+                @copy($dataDir . '/' . $file, $safety . '/' . $file);
+            }
+        }
+        backupRotateDirectory($backupDir, BACKUP_KEEP_COUNT, 'before-restore-');
+    }
+    $files = 0;
+    foreach (BACKUP_ALLOWED_TOP_LEVEL as $item) {
+        $source = $extracted . '/' . $item;
+        $target = $dataDir . '/' . $item;
+        if (is_dir($source)) {
+            if (is_dir($target)) {
+                backupRemoveTree($target);
+            }
+            backupCopyTree($source, $target);
+            $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($target, FilesystemIterator::SKIP_DOTS));
+            foreach ($iterator as $file) {
+                if ($file->isFile()) {
+                    $files++;
+                }
+            }
+        } elseif (is_file($source)) {
+            if (!copy($source, $target)) {
+                throw new RuntimeException('Не удалось восстановить файл: ' . $item);
+            }
+            @chmod($target, $item === 'users.json' ? 0600 : 0640);
+            $files++;
+        }
+    }
+    if ($files === 0) {
+        throw new RuntimeException('В архиве не оказалось файлов для восстановления.');
+    }
+    return ['files' => $files, 'safety_backup' => $safety];
+}
+
+function backupRemoveTree(string $directory): void
+{
+    if (!is_dir($directory)) {
+        return;
+    }
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ($iterator as $item) {
+        if ($item->isDir() && !$item->isLink()) {
+            @rmdir($item->getPathname());
+        } else {
+            @unlink($item->getPathname());
+        }
+    }
+    @rmdir($directory);
+}
+
+/**
+ * Keep the newest $keep entries in $directory, optionally filtered by prefix,
+ * removing older backup files/directories.
+ */
+/**
+ * Build a ZIP archive containing only allowed data entries (without the
+ * backup directory itself). Used by server-side backup copies.
+ */
+function backupBuildZip(string $dataDir, string $archive): void
+{
+    if (!class_exists('ZipArchive')) {
+        throw new RuntimeException('Модуль ZIP в PHP не включён — создание архива недоступно.');
+    }
+    $zip = new ZipArchive();
+    if ($zip->open($archive, ZipArchive::OVERWRITE | ZipArchive::CREATE) !== true) {
+        throw new RuntimeException('Не удалось создать ZIP-архив.');
+    }
+    $added = 0;
+    try {
+        foreach (BACKUP_ALLOWED_TOP_LEVEL as $item) {
+            $path = $dataDir . '/' . $item;
+            if (is_file($path)) {
+                $zip->addFile($path, 'data/' . $item);
+                $added++;
+                continue;
+            }
+            if (!is_dir($path)) {
+                continue;
+            }
+            $iterator = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::SELF_FIRST
+            );
+            foreach ($iterator as $entry) {
+                if (!$entry->isFile()) {
+                    continue;
+                }
+                $relative = str_replace('\\', '/', substr($entry->getPathname(), strlen($dataDir) + 1));
+                $zip->addFile($entry->getPathname(), 'data/' . $relative);
+                $added++;
+            }
+        }
+    } finally {
+        $zip->close();
+    }
+    if ($added === 0) {
+        @unlink($archive);
+        throw new RuntimeException('Нет данных для резервной копии.');
+    }
+}
+
+/**
+ * Create a timestamped ZIP copy in the backup directory and rotate old ones.
+ * Returns the full path of the created archive.
+ */
+function backupCreateServerCopy(string $dataDir, string $backupDir): string
+{
+    if (!is_dir($backupDir) && !mkdir($backupDir, 0750, true) && !is_dir($backupDir)) {
+        throw new RuntimeException('Не удалось создать каталог резервных копий.');
+    }
+    $temporary = tempnam(sys_get_temp_dir(), 'help-backup-zip-');
+    if ($temporary === false) {
+        throw new RuntimeException('Не удалось подготовить временный файл архива.');
+    }
+    $target = $backupDir . '/backup-' . date('Y-m-d-His') . '-' . bin2hex(random_bytes(2)) . '.zip';
+    try {
+        backupBuildZip($dataDir, $temporary);
+        if (!rename($temporary, $target) && !copy($temporary, $target)) {
+            throw new RuntimeException('Не удалось сохранить серверную копию.');
+        }
+        @chmod($target, 0640);
+    } finally {
+        if (is_file($temporary)) {
+            @unlink($temporary);
+        }
+    }
+    backupRotateDirectory($backupDir, BACKUP_KEEP_COUNT, 'backup-');
+    return $target;
+}
+
+function backupListServerCopies(string $backupDir): array
+{
+    if (!is_dir($backupDir)) {
+        return [];
+    }
+    $items = [];
+    foreach (scandir($backupDir) ?: [] as $entry) {
+        if (!preg_match('/^backup-.*\.zip$/', $entry)) {
+            continue;
+        }
+        $path = $backupDir . '/' . $entry;
+        if (is_file($path)) {
+            $items[] = ['name' => $entry, 'size' => (int) filesize($path), 'time' => (int) filemtime($path)];
+        }
+    }
+    usort($items, static fn(array $a, array $b): int => $b['time'] <=> $a['time']);
+    return $items;
+}
+
+function backupRotateDirectory(string $directory, int $keep = BACKUP_KEEP_COUNT, string $prefix = ''): void
+{
+    $items = [];
+    foreach (scandir($directory) ?: [] as $entry) {
+        if ($entry === '.' || $entry === '..') {
+            continue;
+        }
+        if ($prefix !== '' && !str_starts_with($entry, $prefix)) {
+            continue;
+        }
+        $path = $directory . '/' . $entry;
+        $items[] = ['name' => $entry, 'path' => $path, 'time' => (int) filemtime($path)];
+    }
+    usort($items, static fn(array $a, array $b): int => $b['time'] <=> $a['time']);
+    foreach (array_slice($items, max(1, $keep)) as $item) {
+        if (is_dir($item['path'])) {
+            backupRemoveTree($item['path']);
+        } else {
+            @unlink($item['path']);
+        }
+    }
+}

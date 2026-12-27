@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: openssl, curl, mbstring, zip, gd
+          coverage: none
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: PHP lint
+        run: find public lib tools tests -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: JavaScript syntax
+        run: |
+          node --check public/assets/app.js
+          node --check public/assets/theme.js
+
+      - name: Unit tests
+        run: node --test tests/unit.test.mjs
+
+      - name: HTTP smoke tests
+        env:
+          PHP_BIN: php
+        run: node tests/smoke.mjs
+
+      - name: HTTP feature tests
+        env:
+          PHP_BIN: php
+        run: node tests/features.mjs
+
+      - name: Demo page sync check
+        run: php tools/sync-docs.php

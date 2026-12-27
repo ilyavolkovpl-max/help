@@ -1,0 +1,287 @@
+<?php
+declare(strict_types=1);
+
+// Accounts, sessions and login throttling.
+
+function currentUser(): ?array
+{
+    $user = $_SESSION['user'] ?? null;
+    if (!is_array($user) || !isset($user['username']) || !is_string($user['username'])) {
+        return null;
+    }
+    $lastSeen = (int) ($_SESSION['last_seen'] ?? 0);
+    if ($lastSeen > 0 && time() - $lastSeen > SESSION_TIMEOUT_SECONDS) {
+        unset($_SESSION['user'], $_SESSION['last_seen']);
+        return null;
+    }
+    $_SESSION['last_seen'] = time();
+    return $user;
+}
+
+function requireEditor(): array
+{
+    $user = currentUser();
+    if ($user === null) {
+        redirectTo('action=login');
+    }
+    foreach (readUsers() as $candidate) {
+        if (is_array($candidate)
+            && isset($candidate['username'])
+            && is_string($candidate['username'])
+            && hash_equals($candidate['username'], $user['username'])) {
+            $version = (int) ($candidate['session_version'] ?? 0);
+            $sessionVersion = (int) ($user['sv'] ?? 0);
+            if ($version !== $sessionVersion) {
+                unset($_SESSION['user'], $_SESSION['last_seen']);
+                session_regenerate_id(true);
+                redirectTo('action=login');
+            }
+            $role = (string) ($candidate['role'] ?? 'editor');
+            $_SESSION['user'] = ['username' => $candidate['username'], 'role' => $role, 'sv' => $version];
+            $_SESSION['last_seen'] = time();
+            return ['username' => $candidate['username'], 'role' => $role, 'sv' => $version];
+        }
+    }
+
+    unset($_SESSION['user'], $_SESSION['last_seen']);
+    session_regenerate_id(true);
+    redirectTo('action=login');
+}
+
+function requireAdmin(): array
+{
+    $editor = requireEditor();
+    if (($editor['role'] ?? 'editor') !== 'admin') {
+        http_response_code(403);
+        exit('Эта страница доступна только администратору.');
+    }
+    return $editor;
+}
+
+function loginAttemptKey(string $username): string
+{
+    return hash('sha256', lowerText(trim($username)) . '|' . (string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+}
+
+function readLoginAttempts(): array
+{
+    if (!is_file(LOGIN_ATTEMPTS_FILE)) {
+        return [];
+    }
+    $contents = file_get_contents(LOGIN_ATTEMPTS_FILE);
+    $decoded = $contents === false ? null : json_decode($contents, true);
+    return is_array($decoded) && isset($decoded['attempts']) && is_array($decoded['attempts'])
+        ? $decoded['attempts']
+        : [];
+}
+
+function updateLoginAttempts(callable $update): array
+{
+    $lock = fopen(LOGIN_ATTEMPTS_FILE . '.lock', 'c');
+    if ($lock === false || !flock($lock, LOCK_EX)) {
+        throw new RuntimeException('Не удалось проверить попытки входа.');
+    }
+    try {
+        $attempts = $update(readLoginAttempts());
+        $cutoff = time() - 86_400;
+        foreach ($attempts as $key => $entry) {
+            if (!is_array($entry) || (int) ($entry['last'] ?? 0) < $cutoff) {
+                unset($attempts[$key]);
+            }
+        }
+        writeJsonAtomic(LOGIN_ATTEMPTS_FILE, ['attempts' => $attempts]);
+        return $attempts;
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+
+function loginLockSeconds(string $username): int
+{
+    $entry = readLoginAttempts()[loginAttemptKey($username)] ?? null;
+    if (!is_array($entry)) {
+        return 0;
+    }
+    return max(0, (int) ($entry['blocked_until'] ?? 0) - time());
+}
+
+function registerLoginFailure(string $username): void
+{
+    $key = loginAttemptKey($username);
+    updateLoginAttempts(static function (array $attempts) use ($key): array {
+        $now = time();
+        $entry = is_array($attempts[$key] ?? null) ? $attempts[$key] : ['count' => 0, 'first' => $now];
+        if ($now - (int) ($entry['first'] ?? 0) > LOGIN_WINDOW_SECONDS) {
+            $entry = ['count' => 0, 'first' => $now];
+        }
+        $entry['count'] = (int) ($entry['count'] ?? 0) + 1;
+        $entry['last'] = $now;
+        if ($entry['count'] >= LOGIN_MAX_ATTEMPTS) {
+            $entry['blocked_until'] = $now + LOGIN_LOCK_SECONDS;
+        }
+        $attempts[$key] = $entry;
+        return $attempts;
+    });
+}
+
+function clearLoginFailures(string $username): void
+{
+    $key = loginAttemptKey($username);
+    updateLoginAttempts(static function (array $attempts) use ($key): array {
+        unset($attempts[$key]);
+        return $attempts;
+    });
+}
+
+function ensureAdminAccount(): void
+{
+    static $checked = false;
+    if ($checked || !is_file(USERS_FILE)) {
+        return;
+    }
+    $checked = true;
+    $users = readUsers();
+    foreach ($users as $candidate) {
+        if (is_array($candidate) && (string) ($candidate['role'] ?? 'editor') === 'admin') {
+            return;
+        }
+    }
+    if ($users === []) {
+        return;
+    }
+    $promoted = '';
+    updateUsers(static function (array $users) use (&$promoted): array {
+        foreach ($users as &$candidate) {
+            if (is_array($candidate) && isset($candidate['username'])) {
+                $candidate['role'] = 'admin';
+                $promoted = (string) $candidate['username'];
+                break;
+            }
+        }
+        unset($candidate);
+        return $users;
+    });
+    if (isset($_SESSION['user']['username'])
+        && $promoted !== ''
+        && hash_equals((string) $_SESSION['user']['username'], $promoted)) {
+        $_SESSION['user']['role'] = 'admin';
+    }
+}
+
+function finishLogin(array $candidate): never
+{
+    $username = (string) $candidate['username'];
+    clearLoginFailures($username);
+    session_regenerate_id(true);
+    $version = (int) ($candidate['session_version'] ?? 0);
+    $client = describeUserAgent();
+    $previousAt = (int) ($candidate['last_login_at'] ?? 0);
+    $previousUa = (string) ($candidate['last_login_ua'] ?? '');
+    $previousKey = (string) ($candidate['last_login_key'] ?? '');
+    try {
+        updateUsers(static function (array $users) use ($username, $client): array {
+            foreach ($users as &$account) {
+                if (is_array($account)
+                    && isset($account['username'])
+                    && hash_equals((string) $account['username'], $username)) {
+                    $account['last_login_at'] = time();
+                    $account['last_login_ua'] = $client['label'];
+                    $account['last_login_key'] = $client['key'];
+                    break;
+                }
+            }
+            unset($account);
+            return $users;
+        });
+    } catch (Throwable $loginInfoError) {
+        error_log('Help last login update failed: ' . $loginInfoError->getMessage());
+    }
+    $_SESSION['user'] = ['username' => $username, 'role' => (string) ($candidate['role'] ?? 'editor'), 'sv' => $version];
+    $_SESSION['last_seen'] = time();
+    $_SESSION['login_info'] = [
+        'at' => time(),
+        'ua' => $client['label'],
+        'prev_at' => $previousAt,
+        'prev_ua' => $previousUa,
+        'ua_changed' => $previousKey !== '' && !hash_equals($previousKey, $client['key']),
+    ];
+    unset($_SESSION['pending_2fa'], $_SESSION['totp_setup_secret']);
+    auditLog('Вход', $username);
+    $_SESSION['flash'] = 'Вы вошли как редактор.';
+    redirectTo();
+}
+
+function readUsers(): array
+{
+    if (!is_file(USERS_FILE)) {
+        return [];
+    }
+
+    $contents = file_get_contents(USERS_FILE);
+    $users = $contents === false ? null : json_decode($contents, true);
+    if (!is_array($users) || !isset($users['users']) || !is_array($users['users'])) {
+        throw new RuntimeException('Файл data/users.json повреждён или имеет неверный формат.');
+    }
+    return $users['users'];
+}
+
+function persistUsers(array $users): void
+{
+    $json = json_encode(['users' => $users], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    $temporary = tempnam(DATA_DIR, 'users-');
+    if ($temporary === false) {
+        throw new RuntimeException('Не удалось подготовить файл пользователей.');
+    }
+    try {
+        if (file_put_contents($temporary, $json . PHP_EOL, LOCK_EX) === false
+            || !chmod($temporary, 0600)
+            || !rename($temporary, USERS_FILE)) {
+            throw new RuntimeException('Не удалось сохранить файл пользователей.');
+        }
+    } finally {
+        if (is_file($temporary)) {
+            unlink($temporary);
+        }
+    }
+}
+
+function writeUsers(array $users, bool $onlyIfMissing = false): bool
+{
+    $lock = fopen(DATA_DIR . '/users.lock', 'c');
+    if ($lock === false || !flock($lock, LOCK_EX)) {
+        throw new RuntimeException('Не удалось заблокировать файл пользователей.');
+    }
+
+    try {
+        if ($onlyIfMissing && is_file(USERS_FILE)) {
+            return false;
+        }
+        persistUsers($users);
+        return true;
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+
+function updateUsers(callable $update): array
+{
+    $lock = fopen(DATA_DIR . '/users.lock', 'c');
+    if ($lock === false || !flock($lock, LOCK_EX)) {
+        throw new RuntimeException('Не удалось заблокировать файл пользователей.');
+    }
+
+    try {
+        $users = $update(readUsers());
+        if (!is_array($users)) {
+            throw new RuntimeException('Не удалось обновить список редакторов.');
+        }
+        persistUsers($users);
+        return $users;
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+

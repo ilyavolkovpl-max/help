@@ -8,7 +8,20 @@
 
   if (search && pageLinks && results && count && empty && status) {
     const links = [...pageLinks.querySelectorAll('.page-link')];
-    const normalize = (value) => value.toLocaleLowerCase('ru').replace(/\s+/g, ' ').trim();
+    const normalize = (value) => value.toLocaleLowerCase('ru').replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
+    const ruStem = (word) => {
+      if (!word || /^[a-z0-9]+$/.test(word)) return word;
+      if (word.length < 4) return word;
+      const perfective = ['ироваться', 'ировать', 'ываться', 'ывать', 'оваться', 'овать', 'еваться', 'евать', 'аться', 'яться', 'иться', 'еться', 'ться'];
+      for (const suffix of perfective) {
+        if (word.endsWith(suffix) && word.length - suffix.length >= 3) return word.slice(0, -suffix.length);
+      }
+      const suffixes = ['иями', 'ями', 'ами', 'ией', 'иям', 'ием', 'иях', 'ев', 'ов', 'ие', 'ье', 'еи', 'ии', 'ей', 'ой', 'ий', 'ый', 'ая', 'яя', 'ое', 'ее', 'ые', 'ие', 'ую', 'юю', 'ах', 'ях', 'ом', 'ем', 'ам', 'ям', 'у', 'ю', 'а', 'я', 'о', 'е', 'ы', 'и', 'ь'];
+      for (const suffix of suffixes) {
+        if (word.endsWith(suffix) && word.length - suffix.length >= 3) return word.slice(0, -suffix.length);
+      }
+      return word;
+    };
     const synonymGroups = [];
     try {
       const node = document.querySelector('[data-search-synonyms]');
@@ -32,7 +45,11 @@
       }
       return [...variants];
     };
-    const tokenMatches = (text, token) => tokenVariants(token).some((variant) => text.includes(variant));
+    const tokenMatches = (text, token, stemsText = '') => tokenVariants(token).some((variant) => {
+      if (text.includes(variant) || stemsText.includes(variant)) return true;
+      const stem = ruStem(variant);
+      return stem.length >= 3 && (text.includes(stem) || stemsText.includes(stem));
+    });
     const logSearch = (() => {
       let timer = null;
       let lastLogged = '';
@@ -137,10 +154,26 @@
         return;
       }
 
-      const matches = links.filter((link) => {
+      const scored = [];
+      for (const link of links) {
         const text = normalize(link.dataset.search || link.textContent || '');
-        return tokens.every((token) => tokenMatches(text, token));
-      });
+        const stemsText = normalize(link.dataset.searchStems || '');
+        if (!tokens.every((token) => tokenMatches(text, token, stemsText))) continue;
+        const titleText = normalize(link.dataset.title || '');
+        let score = 0;
+        for (const token of tokens) {
+          const stem = ruStem(token);
+          if (titleText.includes(token) || (stem.length >= 3 && titleText.includes(stem))) score += 12;
+          else if (titleText.includes(token.slice(0, 4))) score += 5;
+          const occurrences = text.split(token).length - 1;
+          score += Math.min(occurrences, 5);
+          if (tokenMatches(titleText, token, '')) score += 4;
+        }
+        scored.push({ link, score });
+      }
+      scored.sort((left, right) => right.score - left.score
+        || (left.link.dataset.title || '').localeCompare(right.link.dataset.title || '', 'ru'));
+      const matches = scored.map((entry) => entry.link);
 
       for (const link of matches) {
         const result = document.createElement('a');
@@ -159,8 +192,39 @@
         results.append(result);
       }
 
+      if (matches.length === 0) {
+        const suggestions = [];
+        const prefixes = tokens.map((token) => token.slice(0, 3)).filter((prefix) => prefix.length >= 2);
+        for (const link of links) {
+          const titleText = normalize(link.dataset.title || link.textContent || '');
+          if (prefixes.some((prefix) => titleText.includes(prefix))) {
+            suggestions.push(link);
+          }
+          if (suggestions.length >= 3) break;
+        }
+        if (suggestions.length > 0) {
+          const box = document.createElement('div');
+          box.className = 'search-suggestions';
+          const heading = document.createElement('p');
+          heading.className = 'search-suggestions-title';
+          heading.textContent = 'Возможно, вы искали';
+          box.append(heading);
+          for (const link of suggestions) {
+            const suggestion = document.createElement('a');
+            suggestion.className = 'search-result';
+            suggestion.href = link.href;
+            const title = document.createElement('span');
+            title.className = 'search-result-title';
+            title.textContent = link.dataset.title || link.textContent || '';
+            suggestion.append(title);
+            box.append(suggestion);
+          }
+          results.append(box);
+        }
+      }
+
       count.textContent = `Найдено: ${matches.length}`;
-      empty.hidden = matches.length > 0;
+      empty.hidden = matches.length > 0 || results.querySelector('.search-suggestions') !== null;
       status.textContent = matches.length === 0
         ? 'По запросу ничего не найдено.'
         : `Найдено статей: ${matches.length}.`;
@@ -1723,7 +1787,7 @@
     const large = lightbox.querySelector('.lightbox-image');
     const caption = lightbox.querySelector('figcaption');
     if (large instanceof HTMLImageElement) {
-      large.src = image.currentSrc || image.src;
+      large.src = image.dataset.full || image.currentSrc || image.src;
       large.alt = image.alt || '';
     }
     if (caption) caption.textContent = image.alt || '';
