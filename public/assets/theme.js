@@ -64,23 +64,34 @@
     }
   });
   document.addEventListener('DOMContentLoaded', () => {
-    const modeButton = document.querySelector('[data-text-mode]');
-    const syncModeButton = () => {
-      if (!modeButton) return;
-      modeButton.setAttribute('aria-pressed', String(document.documentElement.classList.contains('text-mode')));
-      modeButton.textContent = document.documentElement.classList.contains('text-mode') ? 'Обычный вид' : 'Текстовый режим';
-    };
-    syncModeButton();
-    modeButton?.addEventListener('click', () => {
-      textMode = !document.documentElement.classList.contains('text-mode');
-      document.documentElement.classList.toggle('text-mode', textMode);
-      try {
-        window.localStorage.setItem('help-text-mode', textMode ? '1' : '0');
-      } catch {
-        // Ignore storage errors.
+    const modeButtons = [...document.querySelectorAll('[data-text-mode]')];
+    const syncModeButtons = () => {
+      const active = document.documentElement.classList.contains('text-mode');
+      for (const button of modeButtons) {
+        button.setAttribute('aria-pressed', String(active));
+        button.textContent = active ? 'Обычный вид' : 'Текстовый режим';
+        if (active) {
+          button.setAttribute('aria-label', 'Вернуться к обычному виду');
+          button.setAttribute('title', 'Вернуться к обычному виду');
+        } else {
+          button.setAttribute('aria-label', 'Включить текстовый режим');
+          button.setAttribute('title', 'Упрощённый вид без бокового меню и оформления');
+        }
       }
-      syncModeButton();
-    });
+    };
+    syncModeButtons();
+    for (const button of modeButtons) {
+      button.addEventListener('click', () => {
+        textMode = !document.documentElement.classList.contains('text-mode');
+        document.documentElement.classList.toggle('text-mode', textMode);
+        try {
+          window.localStorage.setItem('help-text-mode', textMode ? '1' : '0');
+        } catch {
+          // Ignore storage errors.
+        }
+        syncModeButtons();
+      });
+    }
   });
 
   applyTheme(storedTheme() || defaultTheme);

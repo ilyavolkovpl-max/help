@@ -1521,7 +1521,6 @@ p[data-attention-badge] { margin: -8px 0 14px; background: transparent; color: v
 /* Plain text mode: fewer decorations and a single readable column. */
 .text-mode .sidebar,
 .text-mode .toc,
-.text-mode .article-tools,
 .text-mode .article-topline .route-label,
 .text-mode .site-footer,
 .text-mode .utility-links,
@@ -1540,7 +1539,13 @@ p[data-attention-badge] { margin: -8px 0 14px; background: transparent; color: v
 .text-mode .account-link,
 .text-mode .login-link,
 .text-mode .topbar .theme-toggle,
+.text-mode .topbar .text-button,
 .text-mode .topbar .text-button[data-font-step] { color: var(--ink); }
+.text-mode .topbar .text-mode-toggle { border: 1px solid var(--line); border-radius: 999px; padding: 0 12px; }
+.text-mode .article-topline { justify-content: flex-end; }
+.text-mode .article-tools { margin-left: auto; }
+.text-mode .article-tools .tool-button { background: transparent; }
+.text-mode .article-tools .tool-button[data-text-mode] { border-color: var(--route-deep); font-weight: 700; }
 .text-mode .form-panel,
 .text-mode .management-section,
 .text-mode .feedback-card { box-shadow: none; }

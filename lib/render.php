@@ -44,6 +44,7 @@ function renderPageShell(string $title, array $pages, ?array $user, string $cont
           <button class="text-button" type="button" data-font-step="-1" aria-label="Уменьшить размер текста" title="Мельче">A−</button>
           <button class="text-button" type="button" data-font-step="1" aria-label="Увеличить размер текста" title="Крупнее">A+</button>
         </span>
+        <button class="text-button text-mode-toggle" type="button" data-text-mode aria-pressed="false" title="Упрощённый вид без бокового меню и оформления">Текстовый режим</button>
         <button class="theme-toggle" type="button" data-theme-toggle aria-label="Переключить светлую и тёмную тему" title="Тема оформления"><span aria-hidden="true">◐</span><span class="theme-toggle-label">Тема</span></button>
         <?php if ($user !== null): ?>
           <?php if (($user['role'] ?? 'editor') === 'admin'): ?>

@@ -308,6 +308,16 @@ try {
   const changedCheck = await anon.request('?page=novaya-instrukciya', { headers: { 'If-None-Match': '"wrong-etag"' } });
   check(changedCheck.status === 200 && changedCheck.text.includes('Новая инструкция'), 'stale ETag returns full article');
 
+  // ---- Text mode exit -----------------------------------------------------
+  check(changedCheck.text.includes('class="text-button text-mode-toggle" type="button" data-text-mode'), 'topbar exposes a text mode toggle on every page');
+  check(changedCheck.text.includes('class="tool-button" type="button" data-text-mode'), 'article tools expose a text mode toggle');
+  const appCss = fs.readFileSync(path.join(workdir, 'public', 'assets', 'app.css'), 'utf8');
+  check(!/\.text-mode\s+\.article-tools\s*,/.test(appCss) && !/\.text-mode\s+\.article-tools\s*\{[^}]*display\s*:\s*none/.test(appCss), 'text mode keeps article tools and its exit button visible');
+  const themeJs = fs.readFileSync(path.join(workdir, 'public', 'assets', 'theme.js'), 'utf8');
+  check(themeJs.includes("querySelectorAll('[data-text-mode]')"), 'theme script syncs all text mode buttons');
+  r = await anon.request('?action=login');
+  check(r.text.includes('data-text-mode'), 'text mode toggle is available even on the login page');
+
   // ---- Trash --------------------------------------------------------------
   r = await admin.get('?page=novaya-instrukciya');
   const csrf = csrfFrom(r.text);
