@@ -142,7 +142,15 @@ export class Client {
     let body = options.body;
     if (options.form) {
       headers['Content-Type'] = 'application/x-www-form-urlencoded';
-      body = new URLSearchParams(options.form).toString();
+      const params = new URLSearchParams();
+      for (const [key, value] of Object.entries(options.form)) {
+        if (Array.isArray(value)) {
+          for (const item of value) params.append(key, String(item));
+        } else if (value !== undefined && value !== null) {
+          params.append(key, String(value));
+        }
+      }
+      body = params.toString();
     }
     const response = await fetch(url.startsWith('http') ? url : this.base + url, { ...options, body, headers, redirect: 'manual' });
     const setCookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];

@@ -31,6 +31,11 @@ jobs:
       - name: Unit tests
         run: node --test tests/unit.test.mjs
 
+      - name: CLI tests
+        env:
+          PHP_BIN: php
+        run: node --test tests/cli.test.mjs
+
       - name: HTTP smoke tests
         env:
           PHP_BIN: php
@@ -41,5 +46,13 @@ jobs:
           PHP_BIN: php
         run: node tests/features.mjs
 
+      - name: HTTP feature tests (extended)
+        env:
+          PHP_BIN: php
+        run: node tests/features2.mjs
+
       - name: Demo page sync check
         run: php tools/sync-docs.php
+
+      - name: Data integrity check
+        run: php tools/check-data.php

@@ -394,6 +394,16 @@ function editorForm(string $slug, string $title, string $body, string $error = '
         $widthOptions .= '<option value="' . h($widthValue) . '"' . ((string) ($meta['width'] ?? '') === $widthValue ? ' selected' : '') . '>'
             . h($widthLabel) . '</option>';
     }
+    $typeValue = normalizePageType((string) ($meta['type'] ?? 'article'));
+    $typeOptions = '';
+    foreach (pageTypes() as $typeKey => $typeLabel) {
+        $typeOptions .= '<option value="' . h($typeKey) . '"' . ($typeKey === $typeValue ? ' selected' : '') . '>' . h($typeLabel) . '</option>';
+    }
+    $tagsValue = implode(', ', array_map('strval', (array) ($meta['tags'] ?? [])));
+    $snippetList = readSnippets();
+    $snippetHelp = $snippetList !== []
+        ? 'Общие блоки: ' . implode(', ', array_map(static fn(array $item): string => '{{snippet:' . $item['slug'] . '}}', array_slice(array_values($snippetList), 0, 8)))
+        : 'Общие блоки создаются администратором в разделе «Общие блоки».';
     $iconSetHtml = '';
     foreach (readIconSets() as $iconSet) {
         if ($iconSet['icons'] === []) {
@@ -446,7 +456,7 @@ function editorForm(string $slug, string $title, string $body, string $error = '
         . '<p>Заголовки, списки, ссылки, выделение и код оформляются Markdown.</p></div>'
         . '<form method="post" action="?action=save" enctype="multipart/form-data" class="editor-form" id="editor-form" data-editor-url="' . h($isNew ? '?action=new' : '?action=edit&page=' . rawurlencode($slug)) . '" data-editor-updated="' . (int) $meta['updated_at'] . '" data-upload-page="' . h($isNew ? '' : $slug) . '" data-upload-stage="' . h(stagingToken()) . '"' . ($ignoreDrafts ? ' data-ignore-drafts="1"' : '') . '>'
         . csrfField()
-        . '<script type="application/json" data-editor-baseline>' . $baselineJson . '</script>'
+        . '<script type="application/json" data-editor-baseline' . nonceAttribute() . '>' . $baselineJson . '</script>'
         . (string) '<input type="hidden" name="origin_slug" value="' . h($slug) . '"><input type="hidden" name="is_new" value="' . ($isNew ? '1' : '0') . '">'
         . '<input type="hidden" name="base_version" value="' . h($baseVersion) . '">'
         . '<input type="hidden" name="base_content" value="' . h((string) ($baseline['content'] ?? '')) . '">'
@@ -458,6 +468,11 @@ function editorForm(string $slug, string $title, string $body, string $error = '
         . '<label>Адрес статьи<input name="slug" value="' . h($slugValue) . '" required pattern="[a-z0-9][a-z0-9\-]{0,62}" maxlength="63" placeholder="naprimer-instruktsiya">'
         . '<span class="field-help">При изменении адреса внутренние ссылки обновятся автоматически, а старые адреса будут перенаправляться на новый.</span></label>'
         . '<label>Ширина статьи<select name="width">' . $widthOptions . '</select></label>'
+        . '</div>'
+        . '<div class="editor-meta-row">'
+        . '<label>Тип материала<select name="type">' . $typeOptions . '</select></label>'
+        . '<label>Теги<input name="tags" value="' . h($tagsValue) . '" maxlength="400" placeholder="например: почта, доступ, новичкам">'
+        . '<span class="field-help">Через запятую, до 12 тегов. По тегам работают фильтры и связанные статьи.</span></label>'
         . '</div>'
         . '<div class="editor-meta-row review-meta-row">'
         . '<label>Проверить до<input type="date" name="review_due" min="2000-01-01" max="2100-12-31" value="' . h((string) ($meta['review_due'] ?? '')) . '">'
@@ -471,7 +486,8 @@ function editorForm(string $slug, string $title, string $body, string $error = '
         . '</div>'
         . '<label class="checkbox-field"><input type="checkbox" name="pinned" value="1"' . (!empty($meta['pinned']) ? ' checked' : '') . '> <span>Закрепить в начале списка</span></label>'
         . $templateBar
-        . '<label>Текст статьи<textarea name="content" id="editor-content" rows="18" required spellcheck="false">' . h($body) . '</textarea></label>'
+        . '<label>Текст статьи<textarea name="content" id="editor-content" rows="18" required spellcheck="false">' . h($body) . '</textarea>'
+        . '<span class="field-help">' . h($snippetHelp) . '</span></label>'
         . '<div class="editor-toolbar markdown-toolbar" aria-label="Форматирование Markdown">'
         . '<span class="editor-toolbar-label">Форматирование:</span>'
         . '<button class="tool-button" type="button" data-md-format="bold" title="Полужирный"><strong>Ж</strong></button>'
@@ -515,7 +531,7 @@ function editorForm(string $slug, string $title, string $body, string $error = '
         . '<details class="upload-library"><summary>Библиотека вложений</summary><ul>' . $libraryItems . '</ul></details>'
         . '<div class="editor-actions">'
         . (!$isNew
-            ? '<button class="danger-button delete-page-button" type="submit" formaction="?action=delete-page" formnovalidate data-confirm="Удалить статью «' . h($title) . '»? Восстановить её можно будет из истории версий.">Удалить статью</button>'
+            ? '<button class="danger-button delete-page-button" type="submit" formaction="?action=delete-page" formnovalidate data-confirm="Переместить статью «' . h($title) . '» в корзину? Её можно будет восстановить из корзины или истории версий.">В корзину</button>'
             : '')
         . '<a class="secondary-button" data-cancel-editor href="' . h($back) . '">Отмена</a>'
         . '<button class="primary-button" type="submit">Сохранить статью <span aria-hidden="true">→</span></button></div>'
@@ -549,6 +565,8 @@ function postedEditorFields(): array
         'width' => $width,
         'review_due' => $reviewDue,
         'mark_reviewed' => ($_POST['mark_reviewed'] ?? '') === '1' ? '1' : '0',
+        'type' => normalizePageType(trim((string) ($_POST['type'] ?? 'article'))),
+        'tags' => implode(', ', normalizeTagList((string) ($_POST['tags'] ?? ''))),
         'base_content' => (string) ($_POST['base_content'] ?? ''),
     ];
 }
@@ -558,7 +576,7 @@ function conflictHiddenFields(string $slug, string $originSlug, array $fields): 
     $html = '<input type="hidden" name="slug" value="' . h($slug) . '">'
         . '<input type="hidden" name="origin_slug" value="' . h($originSlug) . '">'
         . '<input type="hidden" name="is_new" value="0">';
-    foreach (['title', 'content', 'category', 'pinned', 'width', 'review_due', 'mark_reviewed', 'base_content'] as $name) {
+    foreach (['title', 'content', 'category', 'pinned', 'width', 'review_due', 'mark_reviewed', 'type', 'tags', 'base_content'] as $name) {
         $html .= '<input type="hidden" name="' . h($name) . '" value="' . h((string) ($fields[$name] ?? '')) . '">';
     }
     return $html;

@@ -4,6 +4,11 @@
             "category": "Начало работы",
             "pinned": true,
             "width": "",
+            "type": "instruction",
+            "tags": [
+                "поддержка",
+                "заявки"
+            ],
             "updated_at": 1797664200,
             "updated_by": "demo-editor"
         },
@@ -11,6 +16,11 @@
             "category": "Начало работы",
             "pinned": false,
             "width": "",
+            "type": "instruction",
+            "tags": [
+                "пропуск",
+                "доступ"
+            ],
             "updated_at": 1797420000,
             "updated_by": "demo-editor"
         },
@@ -18,6 +28,11 @@
             "category": "Сервисы",
             "pinned": false,
             "width": "",
+            "type": "instruction",
+            "tags": [
+                "почта",
+                "доступ"
+            ],
             "updated_at": 1796967000,
             "updated_by": "demo-editor"
         },
@@ -25,6 +40,11 @@
             "category": "Сервисы",
             "pinned": false,
             "width": "",
+            "type": "article",
+            "tags": [
+                "пароль",
+                "доступ"
+            ],
             "updated_at": 1796720700,
             "updated_by": "demo-editor"
         },
@@ -32,6 +52,11 @@
             "category": "Оборудование",
             "pinned": false,
             "width": "",
+            "type": "article",
+            "tags": [
+                "сеть",
+                "оборудование"
+            ],
             "updated_at": 1796280000,
             "updated_by": "demo-editor"
         },
@@ -39,6 +64,11 @@
             "category": "Оборудование",
             "pinned": false,
             "width": "",
+            "type": "instruction",
+            "tags": [
+                "печать",
+                "оборудование"
+            ],
             "updated_at": 1796098500,
             "updated_by": "demo-editor"
         }

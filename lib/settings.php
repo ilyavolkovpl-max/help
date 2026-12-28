@@ -148,6 +148,10 @@ function defaultSettings(): array
         'category_order' => [],
         'audit_store_ip' => false,
         'audit_retention_days' => 180,
+        'backup_keep' => 5,
+        'backup_encrypt' => false,
+        'webhook_url' => '',
+        'webhook_secret' => '',
     ];
 }
 
@@ -181,6 +185,21 @@ function normalizeSettings(array $stored): array
     }
     if (isset($stored['audit_retention_days']) && is_numeric($stored['audit_retention_days'])) {
         $settings['audit_retention_days'] = max(0, min(3650, (int) $stored['audit_retention_days']));
+    }
+    if (isset($stored['backup_keep']) && is_numeric($stored['backup_keep'])) {
+        $settings['backup_keep'] = max(1, min(50, (int) $stored['backup_keep']));
+    }
+    if (array_key_exists('backup_encrypt', $stored)) {
+        $settings['backup_encrypt'] = (bool) $stored['backup_encrypt'];
+    }
+    if (isset($stored['webhook_url']) && is_string($stored['webhook_url'])) {
+        $url = trim($stored['webhook_url']);
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+        $settings['webhook_url'] = $url !== '' && filter_var($url, FILTER_VALIDATE_URL) !== false && in_array($scheme, ['http', 'https'], true)
+            ? $url : '';
+    }
+    if (isset($stored['webhook_secret']) && is_string($stored['webhook_secret'])) {
+        $settings['webhook_secret'] = unicodeLength($stored['webhook_secret']) <= 200 ? $stored['webhook_secret'] : '';
     }
     if (isset($stored['category_order']) && is_array($stored['category_order'])) {
         $order = [];

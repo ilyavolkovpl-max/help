@@ -7,9 +7,10 @@ declare(strict_types=1);
  */
 
 const BACKUP_ALLOWED_TOP_LEVEL = [
-    'articles', 'pages', 'uploads', 'icons', 'staging', 'history', 'drafts',
+    'articles', 'pages', 'uploads', 'icons', 'staging', 'history', 'drafts', 'trash',
     'settings.json', 'page-meta.json', 'site-links.json', 'icon-sets.json',
     'upload-meta.json', 'users.json', 'search-synonyms.json', 'redirects.json',
+    'snippets.json', 'schema.json',
     'feedback.jsonl', 'feedback-archive.jsonl', 'feedback-stats.json', 'feedback-status.json',
     'feedback-throttle.json', 'page-views.json', 'audit.jsonl', 'search-log.jsonl',
 ];
@@ -312,8 +313,95 @@ function backupBuildZip(string $dataDir, string $archive): void
     }
 }
 
+function backupKeepCount(): int
+{
+    if (function_exists('readSettings')) {
+        try {
+            $settings = readSettings();
+            return max(1, min(50, (int) ($settings['backup_keep'] ?? BACKUP_KEEP_COUNT)));
+        } catch (Throwable $error) {
+            error_log('Help backup settings read failed: ' . $error->getMessage());
+        }
+    }
+    return BACKUP_KEEP_COUNT;
+}
+
+function backupEncryptFile(string $source, string $target, string $key): void
+{
+    $material = hash('sha256', $key, true);
+    $iv = random_bytes(12);
+    $tag = '';
+    $plain = file_get_contents($source);
+    if ($plain === false) {
+        throw new RuntimeException('Не удалось прочитать архив для шифрования.');
+    }
+    $cipher = openssl_encrypt($plain, 'aes-256-gcm', $material, OPENSSL_RAW_DATA, $iv, $tag, 'help-backup-v1', 16);
+    if ($cipher === false) {
+        throw new RuntimeException('Не удалось зашифровать резервную копию.');
+    }
+    if (file_put_contents($target, 'HELPENC1' . $iv . $tag . $cipher, LOCK_EX) === false) {
+        throw new RuntimeException('Не удалось сохранить зашифрованную резервную копию.');
+    }
+    @chmod($target, 0640);
+}
+
+function backupDecryptFile(string $source, string $target, string $key): void
+{
+    $data = file_get_contents($source);
+    if ($data === false || !str_starts_with($data, 'HELPENC1') || strlen($data) < 8 + 12 + 16) {
+        throw new RuntimeException('Файл не является зашифрованной резервной копией.');
+    }
+    $iv = substr($data, 8, 12);
+    $tag = substr($data, 20, 16);
+    $cipher = substr($data, 36);
+    $plain = openssl_decrypt($cipher, 'aes-256-gcm', hash('sha256', $key, true), OPENSSL_RAW_DATA, $iv, $tag, 'help-backup-v1');
+    if ($plain === false) {
+        throw new RuntimeException('Не удалось расшифровать резервную копию: проверьте HELP_BACKUP_KEY.');
+    }
+    if (file_put_contents($target, $plain, LOCK_EX) === false) {
+        throw new RuntimeException('Не удалось подготовить расшифрованный архив.');
+    }
+    @chmod($target, 0640);
+}
+
+/**
+ * Return a readable ZIP path for a backup. Encrypted .enc archives are
+ * decrypted into a temporary file when HELP_BACKUP_KEY is set.
+ *
+ * @return array{path: string, temporary: bool}
+ */
+function backupPrepareArchive(string $archive): array
+{
+    $magic = @file_get_contents($archive, false, null, 0, 8);
+    if ($magic !== 'HELPENC1') {
+        return ['path' => $archive, 'temporary' => false];
+    }
+    $key = getenv('HELP_BACKUP_KEY');
+    if (!is_string($key) || $key === '') {
+        throw new RuntimeException('Архив зашифрован. Задайте переменную окружения HELP_BACKUP_KEY.');
+    }
+    $temporary = tempnam(sys_get_temp_dir(), 'help-decrypt-');
+    if ($temporary === false) {
+        throw new RuntimeException('Не удалось подготовить временный файл.');
+    }
+    backupDecryptFile($archive, $temporary, $key);
+    return ['path' => $temporary, 'temporary' => true];
+}
+
+function backupVerifyChecksum(string $path): bool
+{
+    $sidecar = $path . '.sha256';
+    if (!is_file($sidecar)) {
+        return false;
+    }
+    $expected = trim((string) @file_get_contents($sidecar));
+    $actual = hash_file('sha256', $path);
+    return is_string($actual) && $expected !== '' && hash_equals(strtolower($expected), strtolower($actual));
+}
+
 /**
  * Create a timestamped ZIP copy in the backup directory and rotate old ones.
+ * When backup_encrypt is enabled the archive is encrypted with HELP_BACKUP_KEY.
  * Returns the full path of the created archive.
  */
 function backupCreateServerCopy(string $dataDir, string $backupDir): string
@@ -325,19 +413,49 @@ function backupCreateServerCopy(string $dataDir, string $backupDir): string
     if ($temporary === false) {
         throw new RuntimeException('Не удалось подготовить временный файл архива.');
     }
+    $encrypt = false;
+    if (function_exists('readSettings')) {
+        try {
+            $settings = readSettings();
+            $encrypt = !empty($settings['backup_encrypt']);
+        } catch (Throwable $error) {
+            error_log('Help backup policy read failed: ' . $error->getMessage());
+        }
+    }
     $target = $backupDir . '/backup-' . date('Y-m-d-His') . '-' . bin2hex(random_bytes(2)) . '.zip';
     try {
         backupBuildZip($dataDir, $temporary);
-        if (!rename($temporary, $target) && !copy($temporary, $target)) {
+        if ($encrypt) {
+            $key = getenv('HELP_BACKUP_KEY');
+            if (!is_string($key) || $key === '') {
+                throw new RuntimeException('Включено шифрование резервных копий, но не задана переменная окружения HELP_BACKUP_KEY.');
+            }
+            $target .= '.enc';
+            $encryptedTemporary = $target . '.tmp-' . bin2hex(random_bytes(3));
+            try {
+                backupEncryptFile($temporary, $encryptedTemporary, $key);
+                if (!@rename($encryptedTemporary, $target) && !copy($encryptedTemporary, $target)) {
+                    throw new RuntimeException('Не удалось сохранить зашифрованную серверную копию.');
+                }
+            } finally {
+                if (is_file($encryptedTemporary)) {
+                    @unlink($encryptedTemporary);
+                }
+            }
+        } elseif (!rename($temporary, $target) && !copy($temporary, $target)) {
             throw new RuntimeException('Не удалось сохранить серверную копию.');
         }
         @chmod($target, 0640);
+        $checksum = hash_file('sha256', $target);
+        if (is_string($checksum)) {
+            writeTextAtomic($target . '.sha256', $checksum . PHP_EOL);
+        }
     } finally {
         if (is_file($temporary)) {
             @unlink($temporary);
         }
     }
-    backupRotateDirectory($backupDir, BACKUP_KEEP_COUNT, 'backup-');
+    backupRotateDirectory($backupDir, backupKeepCount(), 'backup-');
     return $target;
 }
 
@@ -348,12 +466,18 @@ function backupListServerCopies(string $backupDir): array
     }
     $items = [];
     foreach (scandir($backupDir) ?: [] as $entry) {
-        if (!preg_match('/^backup-.*\.zip$/', $entry)) {
+        if (!preg_match('/^backup-.*\.zip(?:\.enc)?$/', $entry)) {
             continue;
         }
         $path = $backupDir . '/' . $entry;
         if (is_file($path)) {
-            $items[] = ['name' => $entry, 'size' => (int) filesize($path), 'time' => (int) filemtime($path)];
+            $items[] = [
+                'name' => $entry,
+                'size' => (int) filesize($path),
+                'time' => (int) filemtime($path),
+                'encrypted' => str_ends_with($entry, '.enc'),
+                'checksum_ok' => backupVerifyChecksum($path),
+            ];
         }
     }
     usort($items, static fn(array $a, array $b): int => $b['time'] <=> $a['time']);
@@ -370,6 +494,9 @@ function backupRotateDirectory(string $directory, int $keep = BACKUP_KEEP_COUNT,
         if ($prefix !== '' && !str_starts_with($entry, $prefix)) {
             continue;
         }
+        if (str_ends_with($entry, '.sha256')) {
+            continue;
+        }
         $path = $directory . '/' . $entry;
         $items[] = ['name' => $entry, 'path' => $path, 'time' => (int) filemtime($path)];
     }
@@ -379,6 +506,7 @@ function backupRotateDirectory(string $directory, int $keep = BACKUP_KEEP_COUNT,
             backupRemoveTree($item['path']);
         } else {
             @unlink($item['path']);
+            @unlink($item['path'] . '.sha256');
         }
     }
 }

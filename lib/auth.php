@@ -18,6 +18,131 @@ function currentUser(): ?array
     return $user;
 }
 
+function readActiveSessions(): array
+{
+    if (!is_file(SESSIONS_FILE)) {
+        return [];
+    }
+    $decoded = json_decode((string) @file_get_contents(SESSIONS_FILE), true);
+    return is_array($decoded) && is_array($decoded['sessions'] ?? null) ? $decoded['sessions'] : [];
+}
+
+function updateActiveSessions(callable $update): array
+{
+    return withFileLock(SESSIONS_FILE . '.lock', static function () use ($update): array {
+        $sessions = $update(readActiveSessions());
+        $cutoff = time() - 30 * 86400;
+        foreach ($sessions as $id => $entry) {
+            if (!is_array($entry) || (int) ($entry['last_seen'] ?? $entry['created'] ?? 0) < $cutoff) {
+                unset($sessions[$id]);
+            }
+        }
+        writeJsonAtomic(SESSIONS_FILE, ['sessions' => $sessions]);
+        return $sessions;
+    });
+}
+
+function registerActiveSession(string $username): void
+{
+    if (session_status() === PHP_SESSION_ACTIVE && empty($_SESSION['sid'])) {
+        $_SESSION['sid'] = bin2hex(random_bytes(16));
+    }
+    $sid = (string) ($_SESSION['sid'] ?? '');
+    if ($sid === '') {
+        return;
+    }
+    $client = describeUserAgent();
+    $settings = readSettings();
+    updateActiveSessions(static function (array $sessions) use ($sid, $username, $client, $settings): array {
+        $existing = is_array($sessions[$sid] ?? null) ? $sessions[$sid] : [];
+        $sessions[$sid] = [
+            'username' => $username,
+            'ua' => $client['label'],
+            'ip' => !empty($settings['audit_store_ip']) ? (string) ($_SERVER['REMOTE_ADDR'] ?? '') : '',
+            'created' => (int) ($existing['created'] ?? time()),
+            'last_seen' => time(),
+        ];
+        return $sessions;
+    });
+}
+
+function touchActiveSession(string $username): bool
+{
+    $sid = (string) ($_SESSION['sid'] ?? '');
+    if ($sid === '') {
+        return false;
+    }
+    $valid = false;
+    try {
+        updateActiveSessions(static function (array $sessions) use ($sid, $username, &$valid): array {
+            if (!isset($sessions[$sid]) || !is_array($sessions[$sid])
+                || !hash_equals((string) ($sessions[$sid]['username'] ?? ''), $username)) {
+                $valid = false;
+                return $sessions;
+            }
+            $sessions[$sid]['last_seen'] = time();
+            $valid = true;
+            return $sessions;
+        });
+    } catch (Throwable $error) {
+        error_log('Help session registry update failed: ' . $error->getMessage());
+        return true;
+    }
+    return $valid;
+}
+
+function removeActiveSession(?string $sid = null): void
+{
+    $sid ??= (string) ($_SESSION['sid'] ?? '');
+    if ($sid === '') {
+        return;
+    }
+    try {
+        updateActiveSessions(static function (array $sessions) use ($sid): array {
+            unset($sessions[$sid]);
+            return $sessions;
+        });
+    } catch (Throwable $error) {
+        error_log('Help session registry cleanup failed: ' . $error->getMessage());
+    }
+}
+
+function removeOtherActiveSessions(string $username): int
+{
+    $current = (string) ($_SESSION['sid'] ?? '');
+    $removed = 0;
+    try {
+        updateActiveSessions(static function (array $sessions) use ($username, $current, &$removed): array {
+            foreach ($sessions as $sid => $entry) {
+                if ($sid !== $current && is_array($entry) && (string) ($entry['username'] ?? '') === $username) {
+                    unset($sessions[$sid]);
+                    $removed++;
+                }
+            }
+            return $sessions;
+        });
+    } catch (Throwable $error) {
+        error_log('Help session registry cleanup failed: ' . $error->getMessage());
+    }
+    return $removed;
+}
+
+function revokeActiveSession(string $username, string $sid): bool
+{
+    if ($sid === '' || $sid === (string) ($_SESSION['sid'] ?? '')) {
+        return false;
+    }
+    $removed = false;
+    updateActiveSessions(static function (array $sessions) use ($username, $sid, &$removed): array {
+        if (isset($sessions[$sid]) && is_array($sessions[$sid]) && (string) ($sessions[$sid]['username'] ?? '') === $username) {
+            unset($sessions[$sid]);
+            $removed = true;
+        }
+        return $sessions;
+    });
+    return $removed;
+}
+
 function requireEditor(): array
 {
     $user = currentUser();
@@ -32,6 +157,11 @@ function requireEditor(): array
             $version = (int) ($candidate['session_version'] ?? 0);
             $sessionVersion = (int) ($user['sv'] ?? 0);
             if ($version !== $sessionVersion) {
+                unset($_SESSION['user'], $_SESSION['last_seen']);
+                session_regenerate_id(true);
+                redirectTo('action=login');
+            }
+            if (!touchActiveSession((string) $candidate['username'])) {
                 unset($_SESSION['user'], $_SESSION['last_seen']);
                 session_regenerate_id(true);
                 redirectTo('action=login');
@@ -199,6 +329,8 @@ function finishLogin(array $candidate): never
     }
     $_SESSION['user'] = ['username' => $username, 'role' => (string) ($candidate['role'] ?? 'editor'), 'sv' => $version];
     $_SESSION['last_seen'] = time();
+    $_SESSION['sid'] = bin2hex(random_bytes(16));
+    registerActiveSession($username);
     $_SESSION['login_info'] = [
         'at' => time(),
         'ua' => $client['label'],
@@ -282,6 +414,137 @@ function updateUsers(callable $update): array
     } finally {
         flock($lock, LOCK_UN);
         fclose($lock);
+    }
+}
+
+function generateBackupCodes(int $count = 8): array
+{
+    $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    $codes = [];
+    for ($i = 0; $i < $count; $i++) {
+        $raw = '';
+        for ($j = 0; $j < 8; $j++) {
+            $raw .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+        }
+        $codes[] = substr($raw, 0, 4) . '-' . substr($raw, 4, 4);
+    }
+    return $codes;
+}
+
+function normalizeBackupCode(string $code): string
+{
+    return strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $code) ?? '');
+}
+
+function backupCodeHash(string $code): string
+{
+    return hash('sha256', normalizeBackupCode($code));
+}
+
+/**
+ * Consume a one-time backup code for 2FA login. Returns true when matched.
+ */
+function consumeBackupCode(string $username, string $code): bool
+{
+    $normalized = normalizeBackupCode($code);
+    if (strlen($normalized) !== 8) {
+        return false;
+    }
+    $matched = false;
+    updateUsers(static function (array $users) use ($username, $normalized, &$matched): array {
+        foreach ($users as &$candidate) {
+            if (is_array($candidate) && isset($candidate['username']) && hash_equals((string) $candidate['username'], $username)) {
+                $codes = is_array($candidate['backup_codes'] ?? null) ? $candidate['backup_codes'] : [];
+                $hash = backupCodeHash($normalized);
+                foreach ($codes as $index => $stored) {
+                    if (is_string($stored) && hash_equals($stored, $hash)) {
+                        unset($codes[$index]);
+                        $candidate['backup_codes'] = array_values($codes);
+                        $matched = true;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        unset($candidate);
+        return $users;
+    });
+    return $matched;
+}
+
+function rateLimitKey(string $key): string
+{
+    return hash('sha256', $key);
+}
+
+function rateLimitBlockedSeconds(string $key, int $max, int $window): int
+{
+    if (!is_file(RATE_LIMIT_FILE)) {
+        return 0;
+    }
+    $key = rateLimitKey($key);
+    $decoded = json_decode((string) @file_get_contents(RATE_LIMIT_FILE), true);
+    $entry = is_array($decoded) ? ($decoded['buckets'][$key] ?? null) : null;
+    if (!is_array($entry)) {
+        return 0;
+    }
+    $blockedUntil = (int) ($entry['blocked_until'] ?? 0);
+    if ($blockedUntil > time()) {
+        return $blockedUntil - time();
+    }
+    $cutoff = time() - $window;
+    $hits = array_filter((array) ($entry['hits'] ?? []), static fn($hit): bool => (int) $hit >= $cutoff);
+    return count($hits) >= $max ? $window : 0;
+}
+
+function rateLimitRegister(string $key, int $max, int $window): int
+{
+    $key = rateLimitKey($key);
+    $blocked = 0;
+    try {
+        withFileLock(RATE_LIMIT_FILE . '.lock', static function () use ($key, $max, $window, &$blocked): void {
+            $decoded = is_file(RATE_LIMIT_FILE) ? json_decode((string) @file_get_contents(RATE_LIMIT_FILE), true) : [];
+            $buckets = is_array($decoded) && is_array($decoded['buckets'] ?? null) ? $decoded['buckets'] : [];
+            $now = time();
+            $cutoff = $now - $window;
+            $entry = is_array($buckets[$key] ?? null) ? $buckets[$key] : [];
+            $hits = array_values(array_filter((array) ($entry['hits'] ?? []), static fn($hit): bool => (int) $hit >= $cutoff));
+            $hits[] = $now;
+            if (count($hits) >= $max) {
+                $entry['blocked_until'] = $now + $window;
+                $blocked = $window;
+            }
+            $entry['hits'] = array_slice($hits, -max($max * 2, 20));
+            $buckets[$key] = $entry;
+            foreach ($buckets as $bucketKey => $bucket) {
+                if (!is_array($bucket) || (int) ($bucket['blocked_until'] ?? 0) < $now - 86400 && max(array_map('intval', (array) ($bucket['hits'] ?? [0]))) < $cutoff) {
+                    unset($buckets[$bucketKey]);
+                }
+            }
+            writeJsonAtomic(RATE_LIMIT_FILE, ['buckets' => $buckets]);
+        });
+    } catch (Throwable $error) {
+        error_log('Help rate limit update failed: ' . $error->getMessage());
+    }
+    return $blocked;
+}
+
+function rateLimitClear(string $key): void
+{
+    if (!is_file(RATE_LIMIT_FILE)) {
+        return;
+    }
+    $key = rateLimitKey($key);
+    try {
+        withFileLock(RATE_LIMIT_FILE . '.lock', static function () use ($key): void {
+            $decoded = is_file(RATE_LIMIT_FILE) ? json_decode((string) @file_get_contents(RATE_LIMIT_FILE), true) : [];
+            $buckets = is_array($decoded) && is_array($decoded['buckets'] ?? null) ? $decoded['buckets'] : [];
+            unset($buckets[$key]);
+            writeJsonAtomic(RATE_LIMIT_FILE, ['buckets' => $buckets]);
+        });
+    } catch (Throwable $error) {
+        error_log('Help rate limit cleanup failed: ' . $error->getMessage());
     }
 }
 

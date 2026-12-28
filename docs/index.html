@@ -444,7 +444,9 @@ section:last-of-type { padding-bottom: 84px; }
   line-height: 1.12;
   letter-spacing: -.035em;
 }
-.article-meta { margin: 0 0 20px; padding-bottom: 18px; color: var(--ink-muted); border-bottom: 1px solid var(--line); font-size: 12px; }
+.article-meta { margin: 0 0 12px; padding-bottom: 18px; color: var(--ink-muted); border-bottom: 1px solid var(--line); font-size: 12px; }
+.article-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 14px; }
+.tag-chip { display: inline-flex; align-items: center; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-muted); background: var(--surface-soft, transparent); font-size: 11px; text-decoration: none; }
 .article-body { color: var(--ink-soft); font-size: 14.5px; line-height: 1.75; }
 .app-article.is-lead .article-body > p:first-child { color: var(--ink-soft); font-size: 15.5px; }
 .article-body > :first-child { margin-top: 0; }
@@ -1000,6 +1002,8 @@ chmod +x run.sh
       slug: 'kak-oformit-zayavku',
       title: 'Как оформить заявку в поддержку',
       category: 'Начало работы',
+      type: 'instruction',
+      tags: ['поддержка', 'заявки'],
       pinned: true,
       updated: '19.12.2026',
       helpful: 23,
@@ -1024,6 +1028,8 @@ chmod +x run.sh
       slug: 'zakaz-propuska',
       title: 'Заказ пропуска для гостя',
       category: 'Начало работы',
+      type: 'instruction',
+      tags: ['пропуск', 'доступ'],
       pinned: false,
       updated: '16.12.2026',
       helpful: 14,
@@ -1043,6 +1049,8 @@ chmod +x run.sh
       slug: 'dostup-k-pochte',
       title: 'Доступ к рабочей почте',
       category: 'Сервисы',
+      type: 'instruction',
+      tags: ['почта', 'доступ'],
       pinned: false,
       updated: '11.12.2026',
       helpful: 18,
@@ -1061,6 +1069,8 @@ chmod +x run.sh
       slug: 'vosstanovlenie-parolya',
       title: 'Восстановление пароля',
       category: 'Сервисы',
+      type: 'article',
+      tags: ['пароль', 'доступ'],
       pinned: false,
       updated: '08.12.2026',
       helpful: 9,
@@ -1079,6 +1089,8 @@ chmod +x run.sh
       slug: 'podklyuchenie-k-seti',
       title: 'Подключение к рабочей сети',
       category: 'Оборудование',
+      type: 'article',
+      tags: ['сеть', 'оборудование'],
       pinned: false,
       updated: '03.12.2026',
       helpful: 11,
@@ -1096,6 +1108,8 @@ chmod +x run.sh
       slug: 'pechat-i-skanirovanie',
       title: 'Печать и сканирование документов',
       category: 'Оборудование',
+      type: 'instruction',
+      tags: ['печать', 'оборудование'],
       pinned: false,
       updated: '01.12.2026',
       helpful: 7,
@@ -1112,13 +1126,20 @@ chmod +x run.sh
     }
   ];
 
+  var typeLabels = {
+    article: 'Статья',
+    instruction: 'Инструкция',
+    faq: 'Вопрос и ответ',
+    checklist: 'Чек-лист',
+    policy: 'Правила'
+  };
   var bySlug = {};
   var searchIndex = {};
   articles.forEach(function (article) {
     bySlug[article.slug] = article;
     var temp = document.createElement('div');
     temp.innerHTML = article.html;
-    searchIndex[article.slug] = (article.title + ' ' + article.category + ' ' + (temp.textContent || '')).toLowerCase();
+    searchIndex[article.slug] = (article.title + ' ' + article.category + ' ' + (article.tags || []).join(' ') + ' ' + (temp.textContent || '')).toLowerCase();
   });
 
   var votes = {};
@@ -1191,10 +1212,14 @@ chmod +x run.sh
   function renderArticle() {
     var article = bySlug[activeSlug];
     var state = votes[activeSlug];
+    var articleTags = (article.tags || []).map(function (tag) {
+      return '<span class="tag-chip">#' + tag + '</span>';
+    }).join('');
     articleEl.innerHTML = [
       '<p class="breadcrumb"><a href="#demo" data-home>Главная</a><span>/</span>' + article.category + '</p>',
       '<h1>' + article.title + '</h1>',
-      '<p class="article-meta">Инструкция · база знаний · обновлено ' + article.updated + ', demo-editor</p>',
+      '<p class="article-meta">' + (typeLabels[article.type] || 'Статья') + ' · база знаний · обновлено ' + article.updated + ', demo-editor</p>',
+      articleTags ? '<p class="article-tags" aria-label="Теги статьи">' + articleTags + '</p>' : '',
       '<div class="article-body">' + article.html + '</div>',
       '<div class="article-end"><span class="end-mark" aria-hidden="true">✓</span><p style="margin:0">Это всё по этой теме</p></div>',
       '<section class="feedback" aria-label="Оценка статьи">',

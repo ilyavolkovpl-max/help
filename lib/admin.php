@@ -527,6 +527,12 @@ function renderAdminDashboard(array $pages): void
         . '<a class="admin-card" href="?action=appearance"><span class="admin-card-value">' . h(explode(' — ', (string) (articleWidthChoices()[readSettings()['article_width']] ?? ''))[0]) . '</span><strong>Оформление</strong><span>Ширина статей и шрифты</span></a>'
         . '<a class="admin-card" href="?action=icons"><span class="admin-card-value">' . count(readIconSets()) . '</span><strong>Наборы значков</strong><span>Маленькие изображения для статей</span></a>'
         . '<a class="admin-card" href="?action=import"><span class="admin-card-value">URL</span><strong>Импорт страницы</strong><span>Создать статью из страницы сайта</span></a>'
+        . '<a class="admin-card" href="?action=search"><span class="admin-card-value">⌕</span><strong>Поиск по справочнику</strong><span>Фильтры по разделам, типам и тегам</span></a>'
+        . '<a class="admin-card" href="?action=bulk"><span class="admin-card-value">' . count($pages) . '</span><strong>Массовые операции</strong><span>Раздел, тип, теги, корзина, экспорт и импорт</span></a>'
+        . '<a class="admin-card" href="?action=trash"><span class="admin-card-value">' . count(trashEntries()) . '</span><strong>Корзина</strong><span>Восстановление удалённых статей</span></a>'
+        . '<a class="admin-card" href="?action=snippets"><span class="admin-card-value">' . count(readSnippets()) . '</span><strong>Общие блоки</strong><span>Тексты для вставки в статьи</span></a>'
+        . '<a class="admin-card" href="?action=reports"><span class="admin-card-value">SVG</span><strong>Отчёты за период</strong><span>Действия, отзывы и графики</span></a>'
+        . '<a class="admin-card" href="?action=integrations"><span class="admin-card-value">API</span><strong>Интеграции</strong><span>Webhook, RSS, OIDC и LDAP</span></a>'
         . '</div>';
     renderPageShell('Обзор', $pages, $user, $content);
 }
@@ -803,27 +809,49 @@ function renderAuditPage(array $pages): void
 {
     $user = requireAdmin();
     $query = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
+    $actor = isset($_GET['actor']) && is_string($_GET['actor']) ? trim($_GET['actor']) : '';
+    $from = isset($_GET['from']) && is_string($_GET['from']) && validReviewDate($_GET['from']) !== null ? $_GET['from'] : '';
+    $to = isset($_GET['to']) && is_string($_GET['to']) && validReviewDate($_GET['to']) !== null ? $_GET['to'] : '';
+    $filters = ['actor' => $actor, 'from' => $from, 'to' => $to];
     $pageNumber = isset($_GET['p']) && is_string($_GET['p']) ? max(1, (int) $_GET['p']) : 1;
     $perPage = 50;
-    $total = auditCount($query);
+    $total = auditCount($query, $filters);
     $pagesTotal = max(1, (int) ceil($total / $perPage));
     if ($pageNumber > $pagesTotal) {
         $pageNumber = $pagesTotal;
     }
-    $entries = auditEntries($perPage, ($pageNumber - 1) * $perPage, $query);
-    $exportQuery = $query !== '' ? '&q=' . rawurlencode($query) : '';
-    $content = '<div class="editor-heading"><a class="back-link" href="?action=admin">← В админку</a><h1>Журнал действий</h1><p>Кто создавал, изменял и удалял статьи, вложения и учётные записи. Журнал ротируется автоматически.</p></div>';
+    $entries = auditEntries($perPage, ($pageNumber - 1) * $perPage, $query, $filters);
+    $exportQuery = ($query !== '' ? '&q=' . rawurlencode($query) : '')
+        . ($actor !== '' ? '&actor=' . rawurlencode($actor) : '')
+        . ($from !== '' ? '&from=' . rawurlencode($from) : '')
+        . ($to !== '' ? '&to=' . rawurlencode($to) : '');
+    $hasFilters = $query !== '' || $actor !== '' || $from !== '' || $to !== '';
+    $actorOptions = '<option value="">Все пользователи</option>';
+    $actors = [];
+    foreach (readUsers() as $account) {
+        if (is_array($account) && isset($account['username'])) {
+            $actors[] = (string) $account['username'];
+        }
+    }
+    $actors[] = 'система';
+    foreach (array_unique($actors) as $actorName) {
+        $actorOptions .= '<option value="' . h($actorName) . '"' . ($actorName === $actor ? ' selected' : '') . '>' . h($actorName) . '</option>';
+    }
+    $content = '<div class="editor-heading"><a class="back-link" href="?action=admin">← В админку</a><h1>Журнал действий</h1><p>Кто создавал, изменял и удалял статьи, вложения, настройки и учётные записи. Журнал ротируется автоматически.</p></div>';
     $content .= '<form class="audit-filter" method="get" action="./" role="search">'
         . '<input type="hidden" name="action" value="audit">'
         . '<label class="sr-only" for="audit-filter-q">Поиск по журналу</label>'
         . '<input id="audit-filter-q" type="search" name="q" value="' . h($query) . '" placeholder="Действие, пользователь, детали…">'
+        . '<label class="sr-only" for="audit-filter-actor">Пользователь</label><select id="audit-filter-actor" name="actor">' . $actorOptions . '</select>'
+        . '<label class="sr-only" for="audit-filter-from">С даты</label><input id="audit-filter-from" type="date" name="from" value="' . h($from) . '" aria-label="С даты">'
+        . '<label class="sr-only" for="audit-filter-to">По дату</label><input id="audit-filter-to" type="date" name="to" value="' . h($to) . '" aria-label="По дату">'
         . '<button class="tool-button" type="submit">Найти</button>'
-        . ($query !== '' ? '<a class="secondary-button" href="?action=audit">Сбросить</a>' : '')
+        . ($hasFilters ? '<a class="secondary-button" href="?action=audit">Сбросить</a>' : '')
         . '<a class="secondary-button" href="?action=export-audit-csv' . h($exportQuery) . '">Экспорт CSV</a>'
         . '</form>';
     $content .= '<p class="field-help">Найдено записей: ' . $total . ' · страница ' . $pageNumber . ' из ' . $pagesTotal . '</p>';
     if ($entries === []) {
-        $content .= '<p class="empty-note">' . ($query !== '' ? 'По запросу ничего не найдено.' : 'Журнал пока пуст.') . '</p>';
+        $content .= '<p class="empty-note">' . ($hasFilters ? 'По фильтрам ничего не найдено.' : 'Журнал пока пуст.') . '</p>';
     } else {
         $content .= '<ul class="audit-list">';
         foreach ($entries as $entry) {
@@ -838,8 +866,11 @@ function renderAuditPage(array $pages): void
         $content .= '</ul>';
     }
     $content .= '<nav class="pagination audit-pagination" aria-label="Страницы журнала">';
-    $link = static function (int $target, string $label) use ($query): string {
-        $url = '?action=audit&p=' . $target . ($query !== '' ? '&q=' . rawurlencode($query) : '');
+    $link = static function (int $target, string $label) use ($query, $actor, $from, $to): string {
+        $url = '?action=audit&p=' . $target . ($query !== '' ? '&q=' . rawurlencode($query) : '')
+            . ($actor !== '' ? '&actor=' . rawurlencode($actor) : '')
+            . ($from !== '' ? '&from=' . rawurlencode($from) : '')
+            . ($to !== '' ? '&to=' . rawurlencode($to) : '');
         return '<a class="pagination-link" href="' . h($url) . '">' . h($label) . '</a>';
     };
     if ($pageNumber > 1) {
@@ -878,6 +909,22 @@ function renderStatusPage(array $pages): void
         'label' => 'PHP',
         'ok' => version_compare(PHP_VERSION, '8.2', '>='),
         'details' => PHP_VERSION,
+    ];
+    $integrity = integrityIssues();
+    $checks[] = [
+        'label' => 'Целостность данных',
+        'ok' => $integrity === [],
+        'details' => $integrity === [] ? 'Все каталоги и JSON-файлы в порядке' : implode('; ', array_slice($integrity, 0, 4)),
+    ];
+    $schemaVersion = 0;
+    if (is_file(SCHEMA_FILE)) {
+        $schemaData = json_decode((string) @file_get_contents(SCHEMA_FILE), true);
+        $schemaVersion = is_array($schemaData) ? (int) ($schemaData['version'] ?? 0) : 0;
+    }
+    $checks[] = [
+        'label' => 'Схема данных',
+        'ok' => $schemaVersion >= SCHEMA_VERSION,
+        'details' => 'версия ' . $schemaVersion . ' из ' . SCHEMA_VERSION,
     ];
     $libre = getenv('HELP_LIBREOFFICE_BIN');
     $libre = is_string($libre) ? trim($libre) : '';
@@ -922,8 +969,16 @@ function renderStatusPage(array $pages): void
     }
     $zipAvailable = class_exists('ZipArchive');
     $serverCopies = backupListServerCopies(BACKUP_DIR);
+    $backupSettings = readSettings();
+    $backupKeySet = (string) getenv('HELP_BACKUP_KEY') !== '';
     $content .= '</ul>'
         . '<div class="status-summary"><span>Статей: ' . count($pages) . '</span><span>Вложений: ' . $attachmentCount . '</span><span>Занято: ' . h(formatByteSize($storage)) . '</span></div>'
+        . '<section class="management-section backup-policy"><h2>Политика резервных копий</h2>'
+        . '<form method="post" action="?action=save-backup-policy" class="stack-form">' . csrfField()
+        . '<label>Хранить последних копий<input type="number" name="backup_keep" min="1" max="50" required value="' . (int) ($backupSettings['backup_keep'] ?? BACKUP_KEEP_COUNT) . '"></label>'
+        . '<label class="checkbox-label"><input type="checkbox" name="backup_encrypt" value="1"' . (!empty($backupSettings['backup_encrypt']) ? ' checked' : '') . '> Шифровать серверные копии (AES-256-GCM, ключ из HELP_BACKUP_KEY)</label>'
+        . '<p class="field-help">Ключ шифрования сейчас ' . ($backupKeySet ? 'задан' : 'не задан') . '. Для каждой копии сохраняется контрольная сумма SHA-256. Автоматическое создание по расписанию: <code>php tools/backup.php --keep=5</code>.</p>'
+        . '<button class="secondary-button" type="submit">Сохранить политику</button></form></section>'
         . '<section class="backup-section"><h2>Резервная копия</h2>'
         . ($zipAvailable
             ? '<p>Скачайте ZIP-архив со статьями, вложениями, историей, настройками и учётными записями или создайте копию на сервере.</p>'
@@ -941,15 +996,25 @@ function renderStatusPage(array $pages): void
         } else {
             $content .= '<ul class="backup-list">';
             foreach ($serverCopies as $copy) {
+                $badges = [];
+                if (!empty($copy['encrypted'])) {
+                    $badges[] = 'зашифрована';
+                }
+                if (!empty($copy['checksum_ok'])) {
+                    $badges[] = 'SHA-256 подтверждена';
+                } elseif (is_file(BACKUP_DIR . '/' . $copy['name'] . '.sha256')) {
+                    $badges[] = 'контрольная сумма не совпадает';
+                }
                 $content .= '<li><a href="?action=download-backup&amp;name=' . rawurlencode($copy['name']) . '">' . h($copy['name']) . '</a>'
-                    . '<span>' . h(formatByteSize($copy['size'])) . ' · ' . h(formatDateTime($copy['time'])) . '</span></li>';
+                    . '<span>' . h(formatByteSize($copy['size'])) . ' · ' . h(formatDateTime($copy['time']))
+                    . ($badges !== [] ? ' · ' . h(implode(', ', $badges)) : '') . '</span></li>';
             }
             $content .= '</ul>';
         }
         $content .= '<details class="backup-restore"><summary>Восстановить из ZIP-архива</summary>'
             . '<p class="field-help">Восстановление заменит статьи, настройки, учётные записи и журналы данными из архива. Перед заменой автоматически создаётся копия текущих данных в data/backup. Поддерживаются только архивы, созданные этим приложением.</p>'
             . '<form method="post" action="?action=restore-backup" enctype="multipart/form-data" class="stack-form" data-confirm="Восстановить данные из архива? Текущие данные будут заменены.">' . csrfField()
-            . '<label>ZIP-архив<input type="file" name="archive" accept=".zip,application/zip" required></label>'
+            . '<label>ZIP-архив<input type="file" name="archive" accept=".zip,.enc,application/zip,application/octet-stream" required></label>'
             . '<label class="checkbox-label"><input type="checkbox" name="confirm" value="1" required> Понимаю, что текущие данные будут заменены</label>'
             . '<button class="danger-button" type="submit">Восстановить данные</button></form>'
             . '<p class="fine-print">Для больших архивов или восстановления без браузера используйте CLI: <code>php tools/restore-backup.php archive.zip</code>.</p></details>';
@@ -1024,8 +1089,49 @@ function renderAccountPage(array $pages, string $flash = '', string $flashKind =
     if ($uaChanged) {
         $sessionSection .= '<p class="session-warning" role="status">Вход выполнен с другого браузера или устройства. Если это были не вы, смените пароль.</p>';
     }
-    $sessionSection .= '<p class="fine-print">Браузер, ОС и тип устройства определяются приблизительно по заголовку User-Agent. IP-адрес в учётной записи не хранится; для сравнения используется короткий хеш браузера.</p></section>';
+    $sessionSection .= '<p class="fine-print">Браузер, ОС и тип устройства определяются приблизительно по заголовку User-Agent. IP-адрес в учётной записи не хранится; для сравнения используется короткий хеш браузера.</p>';
+    $currentSid = (string) ($_SESSION['sid'] ?? '');
+    $activeSessions = [];
+    foreach (readActiveSessions() as $sid => $entry) {
+        if (is_array($entry) && (string) ($entry['username'] ?? '') === (string) $user['username']) {
+            $activeSessions[$sid] = $entry;
+        }
+    }
+    uasort($activeSessions, static fn(array $a, array $b): int => (int) ($b['last_seen'] ?? 0) <=> (int) ($a['last_seen'] ?? 0));
+    $sessionSection .= '<h3>Активные сеансы</h3>';
+    if ($activeSessions === []) {
+        $sessionSection .= '<p class="empty-note">Список сеансов пока пуст — он заполняется при следующем входе.</p>';
+    } else {
+        $sessionSection .= '<ul class="session-list">';
+        foreach ($activeSessions as $sid => $entry) {
+            $isCurrent = $sid === $currentSid;
+            $sessionSection .= '<li class="session-item' . ($isCurrent ? ' is-current' : '') . '"><div><strong>' . h((string) ($entry['ua'] ?? 'Браузер')) . '</strong>'
+                . '<span class="field-help">Вход: ' . h(formatDateTime((int) ($entry['created'] ?? 0))) . ' · активность: ' . h(formatDateTime((int) ($entry['last_seen'] ?? 0)))
+                . (!empty($entry['ip']) ? ' · ' . h((string) $entry['ip']) : '') . '</span></div>';
+            if ($isCurrent) {
+                $sessionSection .= '<span class="session-current">Текущий сеанс</span>';
+            } else {
+                $sessionSection .= '<form method="post" action="?action=revoke-session" class="inline-form" data-confirm="Завершить этот сеанс?">' . csrfField()
+                    . '<input type="hidden" name="sid" value="' . h((string) $sid) . '">'
+                    . '<button class="tool-button" type="submit">Завершить</button></form>';
+            }
+            $sessionSection .= '</li>';
+        }
+        $sessionSection .= '</ul>';
+    }
+    $sessionSection .= '</section>';
     $content = $flash !== '' ? renderMessage($flash, $flashKind) : '';
+    $newBackupCodes = is_array($_SESSION['new_backup_codes'] ?? null) ? $_SESSION['new_backup_codes'] : [];
+    unset($_SESSION['new_backup_codes']);
+    if ($newBackupCodes !== []) {
+        $content .= '<section class="management-section backup-codes-reveal"><h2>Резервные коды 2FA</h2>'
+            . '<p class="field-help">Сохраните коды в надёжном месте. Каждый код можно использовать один раз; повторно они не показываются.</p>'
+            . '<ul class="backup-codes-list">';
+        foreach ($newBackupCodes as $backupCode) {
+            $content .= '<li><code>' . h((string) $backupCode) . '</code></li>';
+        }
+        $content .= '</ul></section>';
+    }
     $accountRecord = [];
     foreach (readUsers() as $candidate) {
         if (is_array($candidate) && isset($candidate['username']) && hash_equals((string) $candidate['username'], (string) $user['username'])) {
@@ -1036,7 +1142,9 @@ function renderAccountPage(array $pages, string $flash = '', string $flashKind =
     $totpEnabled = !empty($accountRecord['totp_enabled']) && trim((string) ($accountRecord['totp_secret'] ?? '')) !== '';
     if ($totpEnabled) {
         $twoFactorSection = '<section class="management-section account-section account-2fa"><h2>Двухфакторная аутентификация</h2>'
-            . '<p class="field-help">Включена. При входе потребуется шестизначный код из приложения-аутентификатора.</p>'
+            . '<p class="field-help">Включена. При входе потребуется шестизначный код из приложения-аутентификатора или резервный код. Осталось резервных кодов: ' . count((array) ($accountRecord['backup_codes'] ?? [])) . '.</p>'
+            . '<form method="post" action="?action=regenerate-backup-codes" class="inline-form" data-confirm="Создать новые резервные коды? Прежние перестанут работать.">' . csrfField()
+            . '<button class="secondary-button" type="submit">Пересоздать резервные коды</button></form>'
             . '<form method="post" action="?action=disable-2fa" class="stack-form">' . csrfField()
             . '<label>Текущий пароль<input type="password" name="current_password" required autocomplete="current-password"></label>'
             . '<label>Код из приложения<input name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" placeholder="123456"></label>'
@@ -1100,6 +1208,30 @@ function renderLinkCheckPage(array $pages): void
         }
         $content .= '</ul>';
     }
+    $external = readExternalLinkResults();
+    $content .= '<section class="management-section external-links"><h2>Внешние ссылки</h2>'
+        . '<p class="field-help">Проверка отправляет HTTP-запрос к внешним адресам из статей (с таймаутом, без проверки локальных и служебных адресов). Результат сохраняется до следующей проверки.</p>'
+        . '<form method="post" action="?action=check-external-links" class="inline-form">' . csrfField()
+        . '<button class="secondary-button" type="submit">Проверить внешние ссылки</button></form>';
+    if ($external === []) {
+        $content .= '<p class="empty-note">Внешние ссылки ещё не проверялись.</p>';
+    } elseif (empty($external['results'])) {
+        $content .= '<p class="empty-note">В статьях нет внешних ссылок.</p>';
+    } else {
+        $content .= '<p class="field-help">Проверено: ' . h(formatDateTime((int) ($external['checked_at'] ?? 0))) . '</p><ul class="link-check-list">';
+        foreach ($external['results'] as $item) {
+            $isOk = !empty($item['ok']);
+            $content .= '<li class="link-check-item ' . ($isOk ? 'is-ok' : 'is-bad') . '"><div><a href="' . h((string) $item['url']) . '" target="_blank" rel="noopener noreferrer">' . h((string) $item['url']) . '</a>'
+                . '<span class="link-check-status">' . ($isOk ? 'доступна' : 'недоступна') . ' · ' . h((string) ($item['note'] ?? '')) . '</span></div><span class="field-help">В статьях: ';
+            $sources = [];
+            foreach ((array) ($item['sources'] ?? []) as $source) {
+                $sources[] = '<a href="?page=' . rawurlencode((string) ($source['slug'] ?? '')) . '">' . h((string) ($source['title'] ?? ($source['slug'] ?? ''))) . '</a>';
+            }
+            $content .= implode(', ', $sources) . '</span></li>';
+        }
+        $content .= '</ul>';
+    }
+    $content .= '</section>';
     renderPageShell('Битые ссылки', $pages, $user, $content);
 }
 

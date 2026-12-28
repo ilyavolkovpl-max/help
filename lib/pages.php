@@ -14,6 +14,8 @@ function defaultPageMeta(): array
         'review_due' => '',
         'reviewed_at' => 0,
         'reviewed_by' => '',
+        'type' => 'article',
+        'tags' => [],
     ];
 }
 

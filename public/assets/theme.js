@@ -33,6 +33,56 @@
     }
   };
 
+  // Reading preferences: text size and plain-text mode.
+  const fontSizes = ['small', 'normal', 'large', 'xlarge'];
+  const applyFontSize = (size) => {
+    const index = Math.max(0, Math.min(fontSizes.length - 1, fontSizes.indexOf(size)));
+    root.dataset.fontSize = fontSizes[index];
+  };
+  let storedFont = 'normal';
+  let textMode = false;
+  try {
+    const value = window.localStorage.getItem('help-font-size');
+    if (value && fontSizes.includes(value)) storedFont = value;
+    textMode = window.localStorage.getItem('help-text-mode') === '1';
+  } catch {
+    // Preferences are optional.
+  }
+  applyFontSize(storedFont);
+  root.classList.toggle('text-mode', textMode);
+  document.addEventListener('click', (event) => {
+    const button = event.target instanceof Element ? event.target.closest('[data-font-step]') : null;
+    if (!button) return;
+    const current = fontSizes.indexOf(root.dataset.fontSize || 'normal');
+    const next = Math.max(0, Math.min(fontSizes.length - 1, (current < 0 ? 1 : current) + Number(button.dataset.fontStep || 0)));
+    storedFont = fontSizes[next];
+    applyFontSize(storedFont);
+    try {
+      window.localStorage.setItem('help-font-size', storedFont);
+    } catch {
+      // Ignore storage errors.
+    }
+  });
+  document.addEventListener('DOMContentLoaded', () => {
+    const modeButton = document.querySelector('[data-text-mode]');
+    const syncModeButton = () => {
+      if (!modeButton) return;
+      modeButton.setAttribute('aria-pressed', String(document.documentElement.classList.contains('text-mode')));
+      modeButton.textContent = document.documentElement.classList.contains('text-mode') ? 'Обычный вид' : 'Текстовый режим';
+    };
+    syncModeButton();
+    modeButton?.addEventListener('click', () => {
+      textMode = !document.documentElement.classList.contains('text-mode');
+      document.documentElement.classList.toggle('text-mode', textMode);
+      try {
+        window.localStorage.setItem('help-text-mode', textMode ? '1' : '0');
+      } catch {
+        // Ignore storage errors.
+      }
+      syncModeButton();
+    });
+  });
+
   applyTheme(storedTheme() || defaultTheme);
 
   media?.addEventListener?.('change', () => {

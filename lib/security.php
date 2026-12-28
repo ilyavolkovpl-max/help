@@ -5,25 +5,78 @@ declare(strict_types=1);
  * Pure security helpers shared by the web application and CLI tools.
  */
 
-function securityHeaders(): array
+function cspNonce(): string
 {
+    static $nonce = '';
+    if ($nonce === '') {
+        $nonce = base64_encode(random_bytes(18));
+    }
+    return $nonce;
+}
+
+function nonceAttribute(): string
+{
+    return ' nonce="' . htmlspecialchars(cspNonce(), ENT_QUOTES, 'UTF-8') . '"';
+}
+
+function securityHeaders(?string $nonce = null): array
+{
+    $nonce ??= cspNonce();
+    $csp = "default-src 'self'; script-src 'self' 'nonce-" . $nonce . "'; style-src 'self' 'unsafe-inline'; "
+        . "img-src 'self' data: blob: https: http:; media-src 'self' blob:; frame-src 'self'; object-src 'none'; "
+        . "base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
     return [
         'X-Content-Type-Options' => 'nosniff',
         'X-Frame-Options' => 'SAMEORIGIN',
         'Referrer-Policy' => 'same-origin',
         'Permissions-Policy' => 'camera=(), microphone=(), geolocation=(), payment=()',
         'Cross-Origin-Opener-Policy' => 'same-origin',
+        'Content-Security-Policy' => $csp,
     ];
 }
 
-function sendSecurityHeaders(): void
+function sendSecurityHeaders(?string $nonce = null): void
 {
     if (headers_sent()) {
         return;
     }
-    foreach (securityHeaders() as $name => $value) {
+    foreach (securityHeaders($nonce) as $name => $value) {
         header($name . ': ' . $value);
     }
+}
+
+function etagMatches(string $etag): bool
+{
+    $header = (string) ($_SERVER['HTTP_IF_NONE_MATCH'] ?? '');
+    if ($header === '') {
+        return false;
+    }
+    foreach (explode(',', $header) as $candidate) {
+        $candidate = trim($candidate);
+        if ($candidate === '*' || $candidate === $etag || $candidate === 'W/' . $etag) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Send validators for a private dynamic response. Returns true when the
+ * client already has the current representation (a 304 has been emitted).
+ */
+function sendEtagHeaders(string $content, string $cacheControl = 'private, no-cache'): bool
+{
+    // CSP nonces are unique per request, so they must not affect the ETag.
+    $normalized = preg_replace('/\snonce="[^"]*"/', '', $content) ?? $content;
+    $etag = '"' . sha1($normalized) . '"';
+    header('ETag: ' . $etag);
+    header('Cache-Control: ' . $cacheControl);
+    if (etagMatches($etag)) {
+        http_response_code(304);
+        header('Content-Length: 0');
+        return true;
+    }
+    return false;
 }
 
 function base32Alphabet(): string

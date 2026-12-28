@@ -5,6 +5,10 @@ services:
       - "8080:80"
     environment:
       HELP_TIMEZONE: Asia/Yekaterinburg
+      # Ключ шифрования серверных резервных копий (если включено шифрование):
+      # HELP_BACKUP_KEY: change-me
+      # Только для локальных тестовых webhook-приёмников:
+      # HELP_WEBHOOK_ALLOW_LOCAL: "1"
     volumes:
       - help-data:/var/www/html/data
     restart: unless-stopped

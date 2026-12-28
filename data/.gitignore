@@ -28,6 +28,7 @@ upload-meta.json
 cacert.pem
 ca-bundle.crt
 backup/
+trash/
 drafts/
 history/
 pages/
@@ -35,3 +36,13 @@ staging/
 uploads/
 icons/
 icon-sets.json
+snippets.json
+search-index.json
+sessions.json
+schema.json
+link-check.json
+rate-limit.json
+webhook-log.jsonl
+oidc.json
+ldap.json
+oidc-jwks.json

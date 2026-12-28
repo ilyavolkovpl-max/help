@@ -138,7 +138,64 @@
       element.append(document.createTextNode(text.slice(cursor)));
     };
 
-    const filterPages = () => {
+    const renderServerResults = (items, query) => {
+      const tokens = normalize(query).split(' ').filter(Boolean);
+      results.replaceChildren();
+      for (const item of items) {
+        const result = document.createElement('a');
+        result.className = 'search-result';
+        result.href = `?page=${encodeURIComponent(item.slug)}`;
+        const title = document.createElement('span');
+        title.className = 'search-result-title';
+        title.innerHTML = item.titleHtml || '';
+        const context = document.createElement('span');
+        context.className = 'search-result-context';
+        context.innerHTML = item.snippetHtml || '';
+        const meta = document.createElement('span');
+        meta.className = 'search-result-meta';
+        meta.textContent = [item.category, item.typeLabel, ...(Array.isArray(item.tags) ? item.tags.map((tag) => `#${tag}`) : [])]
+          .filter(Boolean)
+          .join(' · ');
+        result.append(title, meta, context);
+        results.append(result);
+      }
+      if (items.length === 0) {
+        const suggestions = [];
+        const prefixes = tokens.map((token) => token.slice(0, 3)).filter((prefix) => prefix.length >= 2);
+        for (const link of links) {
+          const titleText = normalize(link.dataset.title || link.textContent || '');
+          if (prefixes.some((prefix) => titleText.includes(prefix))) suggestions.push(link);
+          if (suggestions.length >= 3) break;
+        }
+        if (suggestions.length > 0) {
+          const box = document.createElement('div');
+          box.className = 'search-suggestions';
+          const heading = document.createElement('p');
+          heading.className = 'search-suggestions-title';
+          heading.textContent = 'Возможно, вы искали';
+          box.append(heading);
+          for (const link of suggestions) {
+            const suggestion = document.createElement('a');
+            suggestion.className = 'search-result';
+            suggestion.href = link.href;
+            const title = document.createElement('span');
+            title.className = 'search-result-title';
+            title.textContent = link.dataset.title || link.textContent || '';
+            suggestion.append(title);
+            box.append(suggestion);
+          }
+          results.append(box);
+        }
+      }
+      count.textContent = `Найдено: ${items.length}`;
+      empty.hidden = items.length > 0 || results.querySelector('.search-suggestions') !== null;
+      status.textContent = items.length === 0 ? 'По запросу ничего не найдено.' : `Найдено статей: ${items.length}.`;
+      logSearch(normalize(query), items.length);
+    };
+
+    let serverRequest = 0;
+    let serverTimer = null;
+    const filterPagesLocal = () => {
       const query = search.value.trim();
       const tokens = normalize(query).split(' ').filter(Boolean);
       const searching = tokens.length > 0;
@@ -231,7 +288,42 @@
       logSearch(normalize(query), matches.length);
     };
 
+    const filterPages = () => {
+      const query = search.value.trim();
+      const searching = query.length > 0;
+      pageLinks.hidden = searching;
+      results.hidden = !searching;
+      count.hidden = !searching;
+      empty.hidden = true;
+      search.setAttribute('aria-expanded', String(searching));
+      if (!searching) {
+        results.replaceChildren();
+        status.textContent = '';
+        return;
+      }
+      const requestId = ++serverRequest;
+      if (serverTimer !== null) window.clearTimeout(serverTimer);
+      serverTimer = window.setTimeout(async () => {
+        serverTimer = null;
+        try {
+          const response = await fetch(`?action=search-api&q=${encodeURIComponent(query)}`, {
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json' },
+          });
+          if (!response.ok) throw new Error('search unavailable');
+          const payload = await response.json();
+          if (requestId !== serverRequest || search.value.trim() !== query) return;
+          if (!payload || !Array.isArray(payload.results)) throw new Error('bad payload');
+          renderServerResults(payload.results, query);
+        } catch {
+          if (requestId !== serverRequest) return;
+          filterPagesLocal();
+        }
+      }, 160);
+    };
+
     search.addEventListener('input', filterPages);
+    results.addEventListener('click', () => {});
   }
 
   try {
@@ -1660,6 +1752,24 @@
     } else {
       window.prompt('Скопируйте ссылку:', window.location.href);
     }
+  });
+
+  document.addEventListener('click', (event) => {
+    const anchor = event.target instanceof Element ? event.target.closest('.heading-anchor') : null;
+    if (!(anchor instanceof HTMLAnchorElement)) return;
+    const id = anchor.getAttribute('href') || '';
+    if (!id.startsWith('#')) return;
+    const url = `${window.location.href.split('#')[0]}${id}`;
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard.writeText(url).then(() => {
+      const original = anchor.textContent;
+      anchor.textContent = '✓';
+      anchor.classList.add('is-copied');
+      window.setTimeout(() => {
+        anchor.textContent = original;
+        anchor.classList.remove('is-copied');
+      }, 1600);
+    }).catch(() => {});
   });
 
   document.addEventListener('keydown', (event) => {

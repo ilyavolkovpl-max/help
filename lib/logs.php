@@ -104,20 +104,40 @@ function searchLogEntries(int $limit = 5000): array
     return readJsonLines(SEARCH_LOG_FILE, $limit);
 }
 
-function auditEntries(int $limit = 200, int $offset = 0, string $query = ''): array
+function auditEntries(int $limit = 200, int $offset = 0, string $query = '', array $filters = []): array
 {
     $entries = array_reverse(readJsonLines(AUDIT_FILE));
     $needle = lowerText(trim($query));
-    if ($needle !== '') {
-        $entries = array_values(array_filter($entries, static function (array $entry) use ($needle): bool {
-            $haystack = lowerText(implode(' ', [
-                (string) ($entry['actor'] ?? ''),
-                (string) ($entry['action'] ?? ''),
-                (string) ($entry['details'] ?? ''),
-                (string) ($entry['ua'] ?? ''),
-                (string) ($entry['ip'] ?? ''),
-            ]));
-            return str_contains($haystack, $needle);
+    $actor = lowerText(trim((string) ($filters['actor'] ?? '')));
+    $from = trim((string) ($filters['from'] ?? ''));
+    $to = trim((string) ($filters['to'] ?? ''));
+    $fromTs = validReviewDate($from) !== null ? (new DateTimeImmutable($from . ' 00:00:00'))->getTimestamp() : 0;
+    $toTs = validReviewDate($to) !== null ? (new DateTimeImmutable($to . ' 23:59:59'))->getTimestamp() : 0;
+    if ($needle !== '' || $actor !== '' || $fromTs > 0 || $toTs > 0) {
+        $entries = array_values(array_filter($entries, static function (array $entry) use ($needle, $actor, $fromTs, $toTs): bool {
+            if ($actor !== '' && lowerText((string) ($entry['actor'] ?? '')) !== $actor) {
+                return false;
+            }
+            if ($fromTs > 0 || $toTs > 0) {
+                $timestamp = (int) strtotime((string) ($entry['at'] ?? ''));
+                if ($fromTs > 0 && $timestamp < $fromTs) {
+                    return false;
+                }
+                if ($toTs > 0 && $timestamp > $toTs) {
+                    return false;
+                }
+            }
+            if ($needle !== '') {
+                $haystack = lowerText(implode(' ', [
+                    (string) ($entry['actor'] ?? ''),
+                    (string) ($entry['action'] ?? ''),
+                    (string) ($entry['details'] ?? ''),
+                    (string) ($entry['ua'] ?? ''),
+                    (string) ($entry['ip'] ?? ''),
+                ]));
+                return str_contains($haystack, $needle);
+            }
+            return true;
         }));
     }
     if ($limit > 0) {
@@ -126,8 +146,8 @@ function auditEntries(int $limit = 200, int $offset = 0, string $query = ''): ar
     return $entries;
 }
 
-function auditCount(string $query = ''): int
+function auditCount(string $query = '', array $filters = []): int
 {
-    return count(auditEntries(0, 0, $query));
+    return count(auditEntries(0, 0, $query, $filters));
 }
 

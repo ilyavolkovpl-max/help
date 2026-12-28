@@ -39,10 +39,12 @@ function getPages(): array
         $pages[] = [
             'slug' => $slug,
             'title' => pageTitle($markdown, $slug),
-            'searchText' => plainSearchText($markdown),
+            'searchText' => plainSearchText(expandSnippets($markdown)),
             'category' => (string) $meta['category'],
             'pinned' => (bool) $meta['pinned'],
             'width' => (string) ($meta['width'] ?? ''),
+            'type' => normalizePageType((string) ($meta['type'] ?? 'article')),
+            'tags' => normalizeTagList((array) ($meta['tags'] ?? [])),
             'updated_at' => (int) $meta['updated_at'],
             'updated_by' => (string) $meta['updated_by'],
         ];
@@ -99,12 +101,20 @@ function relatedPages(string $slug, array $pages): array
             }
         }
     }
+    $currentTags = array_map('lowerText', (array) ($bySlug[$slug]['tags'] ?? []));
     foreach ($pages as $page) {
         if ($page['slug'] === $slug) {
             continue;
         }
         $currentCategory = $bySlug[$slug]['category'] ?? 'Общее';
         if (($page['category'] ?? 'Общее') === $currentCategory) {
+            $scores[$page['slug']] = ($scores[$page['slug']] ?? 0) + 1;
+        }
+        $sharedTags = array_intersect($currentTags, array_map('lowerText', (array) ($page['tags'] ?? [])));
+        if ($sharedTags !== []) {
+            $scores[$page['slug']] = ($scores[$page['slug']] ?? 0) + 4 * count($sharedTags);
+        }
+        if (($page['type'] ?? 'article') === ($bySlug[$slug]['type'] ?? 'article')) {
             $scores[$page['slug']] = ($scores[$page['slug']] ?? 0) + 1;
         }
     }
@@ -320,6 +330,9 @@ function firstCharacters(string $value, int $limit): string
 
 function renderMarkdown(string $markdown, array &$headings): string
 {
+    if (function_exists('expandSnippets')) {
+        $markdown = expandSnippets($markdown);
+    }
     $lines = preg_split('/\R/u', $markdown) ?: [];
     $output = [];
     $paragraph = [];

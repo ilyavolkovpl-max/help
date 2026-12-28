@@ -62,10 +62,27 @@ function docsLoadArticles(string $articlesDir, array $meta): array
         $pageMeta = is_array($meta[$entry] ?? null) ? $meta[$entry] : [];
         $category = trim((string) ($pageMeta['category'] ?? ''));
         $updatedAt = (int) ($pageMeta['updated_at'] ?? filemtime($file) ?: time());
+        $type = (string) ($pageMeta['type'] ?? 'article');
+        if (!in_array($type, ['article', 'instruction', 'faq', 'checklist', 'policy'], true)) {
+            $type = 'article';
+        }
+        $tags = [];
+        foreach ((array) ($pageMeta['tags'] ?? []) as $tag) {
+            if (!is_string($tag)) {
+                continue;
+            }
+            $tag = docsLower(trim($tag));
+            $tag = ltrim($tag, '#');
+            if ($tag !== '' && !in_array($tag, $tags, true)) {
+                $tags[] = $tag;
+            }
+        }
         $articles[] = [
             'slug' => $entry,
             'title' => $title,
             'category' => $category !== '' ? $category : 'Общее',
+            'type' => $type,
+            'tags' => $tags,
             'pinned' => !empty($pageMeta['pinned']),
             'updated' => date('d.m.Y', $updatedAt > 0 ? $updatedAt : time()),
             'html' => docsMarkdownToHtml($body),
@@ -332,10 +349,20 @@ function docsParseExisting(string $block): array
                     $html .= preg_replace('/\\\\(.)/', '$1', $line) ?? $line;
                 }
             }
+            $type = $field('type');
+            $tags = [];
+            if (preg_match('/tags:\s*\[([^\]]*)\]/', $chunk, $tagsMatch) === 1) {
+                preg_match_all('/\'((?:\\\\\'|[^\'])*)\'/', $tagsMatch[1], $tagItems);
+                foreach ($tagItems[1] as $tagItem) {
+                    $tags[] = preg_replace('/\\\\(.)/', '$1', $tagItem) ?? $tagItem;
+                }
+            }
             $articles[$slug] = [
                 'slug' => $slug,
                 'title' => $field('title'),
                 'category' => $field('category'),
+                'type' => $type !== '' ? $type : 'article',
+                'tags' => $tags,
                 'pinned' => str_contains($chunk, 'pinned: true'),
                 'updated' => $field('updated'),
                 'helpful' => $number('helpful'),
@@ -420,6 +447,8 @@ if ($write) {
         $lines[] = '      slug: ' . docsJsSingle($article['slug']) . ',';
         $lines[] = '      title: ' . docsJsSingle($article['title']) . ',';
         $lines[] = '      category: ' . docsJsSingle($article['category']) . ',';
+        $lines[] = '      type: ' . docsJsSingle($article['type']) . ',';
+        $lines[] = '      tags: [' . implode(', ', array_map('docsJsSingle', $article['tags'])) . '],';
         $lines[] = '      pinned: ' . ($article['pinned'] ? 'true' : 'false') . ',';
         $lines[] = '      updated: ' . docsJsSingle($article['updated']) . ',';
         $lines[] = '      helpful: ' . $helpful . ',';
@@ -466,10 +495,13 @@ foreach (array_diff($existingSlugs, $currentSlugs) as $slug) {
 foreach (array_intersect($currentSlugs, $existingSlugs) as $slug) {
     $data = $current[$slug];
     $doc = $existing[$slug];
-    foreach (['title', 'category', 'updated'] as $field) {
+    foreach (['title', 'category', 'updated', 'type'] as $field) {
         if ($data[$field] !== $doc[$field]) {
             $errors[] = "Статья «{$slug}»: поле {$field} отличается (data: {$data[$field]}, docs: {$doc[$field]}).";
         }
+    }
+    if ($data['tags'] !== $doc['tags']) {
+        $errors[] = "Статья «{$slug}»: теги отличаются (data: " . implode(', ', $data['tags']) . ', docs: ' . implode(', ', $doc['tags']) . ').';
     }
     if ($data['pinned'] !== $doc['pinned']) {
         $errors[] = "Статья «{$slug}»: флаг pinned отличается.";

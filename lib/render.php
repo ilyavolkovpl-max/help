@@ -20,10 +20,11 @@ function renderPageShell(string $title, array $pages, ?array $user, string $cont
       <script src="assets/theme.js"></script>
       <link rel="stylesheet" href="assets/app.css">
       <link rel="stylesheet" href="?action=appearance-css">
-      <script type="application/json" data-search-synonyms><?= json_encode(readSynonyms(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?></script>
+      <script type="application/json" data-search-synonyms<?= nonceAttribute() ?>><?= json_encode(readSynonyms(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?></script>
       <script src="assets/app.js" defer></script>
     </head>
     <body>
+    <a class="skip-link" href="#main-content">Перейти к содержанию</a>
     <?php if ($activeSlug !== ''): ?>
       <div class="reading-progress" data-reading-progress hidden><span></span></div>
     <?php endif; ?>
@@ -39,6 +40,10 @@ function renderPageShell(string $title, array $pages, ?array $user, string $cont
         <?php endforeach; ?>
       </nav>
       <div class="account-area">
+        <span class="font-controls" role="group" aria-label="Размер текста">
+          <button class="text-button" type="button" data-font-step="-1" aria-label="Уменьшить размер текста" title="Мельче">A−</button>
+          <button class="text-button" type="button" data-font-step="1" aria-label="Увеличить размер текста" title="Крупнее">A+</button>
+        </span>
         <button class="theme-toggle" type="button" data-theme-toggle aria-label="Переключить светлую и тёмную тему" title="Тема оформления"><span aria-hidden="true">◐</span><span class="theme-toggle-label">Тема</span></button>
         <?php if ($user !== null): ?>
           <?php if (($user['role'] ?? 'editor') === 'admin'): ?>
@@ -65,11 +70,12 @@ function renderPageShell(string $title, array $pages, ?array $user, string $cont
           <span class="overline">СПРАВОЧНИК</span>
           <span class="page-count"><?= count($pages) ?> <?= count($pages) === 1 ? 'статья' : 'статей' ?></span>
         </div>
-        <label class="search-field">
+        <form class="search-field" role="search" action="./" method="get">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg>
-          <input type="search" id="page-search" placeholder="Найти инструкцию" autocomplete="off" aria-label="Поиск по статьям" aria-controls="search-results" aria-expanded="false">
-          <kbd>⌕</kbd>
-        </label>
+          <input type="hidden" name="action" value="search">
+          <input type="search" id="page-search" name="q" placeholder="Найти инструкцию" autocomplete="off" aria-label="Поиск по статьям" aria-controls="search-results" aria-expanded="false">
+          <kbd aria-hidden="true">⌕</kbd>
+        </form>
         <nav class="page-list" id="page-list">
           <div class="page-links" id="page-links">
           <?php
@@ -148,7 +154,7 @@ function renderPageShell(string $title, array $pages, ?array $user, string $cont
           <span>Локальная база знаний</span>
         </div>
       </aside>
-      <main class="main-content">
+      <main class="main-content" id="main-content" tabindex="-1">
         <?= $content ?>
       </main>
     </div>
