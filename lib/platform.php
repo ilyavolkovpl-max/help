@@ -171,8 +171,12 @@ function searchQuery(string $query, array $filters = []): array
     $type = trim((string) ($filters['type'] ?? ''));
     $tag = searchLower(trim((string) ($filters['tag'] ?? '')));
     $results = [];
+    $includeHidden = !empty($filters['include_hidden']);
     foreach (readSearchIndex() as $entry) {
         if (!is_array($entry) || !isset($entry['slug'])) {
+            continue;
+        }
+        if (!$includeHidden && pagePublicationState(pageMetaFor((string) $entry['slug'])) !== 'published') {
             continue;
         }
         if ($category !== '' && searchLower((string) ($entry['category'] ?? '')) !== $category) {
@@ -275,7 +279,7 @@ function renderSearchPage(array $pages, string $flash = '', string $flashKind = 
     $category = isset($_GET['category']) && is_string($_GET['category']) ? trim($_GET['category']) : '';
     $type = isset($_GET['type']) && is_string($_GET['type']) && trim($_GET['type']) !== '' ? normalizePageType($_GET['type']) : '';
     $tag = isset($_GET['tag']) && is_string($_GET['tag']) ? trim($_GET['tag']) : '';
-    $results = searchQuery($query, ['category' => $category, 'type' => $type, 'tag' => $tag]);
+    $results = searchQuery($query, ['category' => $category, 'type' => $type, 'tag' => $tag, 'include_hidden' => currentUser() !== null]);
     $content = $flash !== '' ? renderMessage($flash, $flashKind) : '';
     $content .= '<div class="editor-heading"><a class="back-link" href="./">← К статьям</a><h1>Поиск по справочнику</h1>'
         . '<p>Серверный поиск учитывает словоформы, синонимы, опечатки, разделы, типы и теги статей.</p></div>';
@@ -351,7 +355,7 @@ function svgBarChart(array $labels, array $values, string $title, string $ariaLa
 
 function renderReportsPage(array $pages): void
 {
-    $user = requireAdmin();
+    $user = requireAdminRead();
     $today = new DateTimeImmutable('today');
     $from = isset($_GET['from']) && is_string($_GET['from']) && validReviewDate($_GET['from']) !== null
         ? $_GET['from'] : $today->modify('-13 days')->format('Y-m-d');
@@ -432,77 +436,374 @@ function renderReportsPage(array $pages): void
 
 /* -------------------------------------------------------------- Webhooks */
 
+function webhookTarget(): array
+{
+    $settings = readSettings();
+    $url = trim((string) ($settings['webhook_url'] ?? ''));
+    if ($url === '' || filter_var($url, FILTER_VALIDATE_URL) === false) {
+        return ['', ''];
+    }
+    $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+    $host = strtolower((string) parse_url($url, PHP_URL_HOST));
+    $localAllowed = getenv('HELP_WEBHOOK_ALLOW_LOCAL') === '1' && in_array($host, ['localhost', '127.0.0.1', '::1'], true);
+    if (!in_array($scheme, ['http', 'https'], true) || (!remoteUrlIsPublic($url) && !$localAllowed)) {
+        return ['', ''];
+    }
+    return [$url, (string) ($settings['webhook_secret'] ?? '')];
+}
+
+/**
+ * Perform one HTTP POST of a webhook event. Returns [status, error, payload].
+ */
+function webhookDeliver(string $url, string $secret, string $event, array $data): array
+{
+    $payload = json_encode([
+        'event' => $event,
+        'at' => date('c'),
+        'site' => 'Самопомощь · База знаний',
+        'data' => $data,
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    $signature = $secret !== '' ? hash_hmac('sha256', $payload, $secret) : '';
+    $status = 0;
+    $error = '';
+    if (function_exists('curl_init')) {
+        $curl = curl_init($url);
+        if ($curl !== false) {
+            curl_setopt_array($curl, [
+                CURLOPT_POST => true,
+                CURLOPT_POSTFIELDS => $payload,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_CONNECTTIMEOUT => 2,
+                CURLOPT_TIMEOUT => 4,
+                CURLOPT_HTTPHEADER => array_filter([
+                    'Content-Type: application/json',
+                    'User-Agent: HelpWebhook/1.0',
+                    $signature !== '' ? 'X-Help-Signature: sha256=' . $signature : null,
+                ]),
+            ]);
+            $response = curl_exec($curl);
+            $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+            if ($response === false) {
+                $error = curl_error($curl);
+            }
+            unset($curl);
+        }
+    } else {
+        $context = stream_context_create(['http' => [
+            'method' => 'POST',
+            'header' => "Content-Type: application/json\r\nUser-Agent: HelpWebhook/1.0\r\n"
+                . ($signature !== '' ? 'X-Help-Signature: sha256=' . $signature . "\r\n" : ''),
+            'content' => $payload,
+            'timeout' => 4,
+            'ignore_errors' => true,
+        ]]);
+        $response = @file_get_contents($url, false, $context);
+        $status = $response === false ? 0 : 200;
+        if ($response === false) {
+            $error = 'request failed';
+        }
+    }
+    return [$status, $error, $payload];
+}
+
+function readWebhookQueue(): array
+{
+    if (!is_file(WEBHOOK_QUEUE_FILE)) {
+        return [];
+    }
+    $decoded = json_decode((string) @file_get_contents(WEBHOOK_QUEUE_FILE), true);
+    return is_array($decoded) && is_array($decoded['queue'] ?? null) ? array_values($decoded['queue']) : [];
+}
+
+function writeWebhookQueue(array $queue): void
+{
+    writeJsonAtomic(WEBHOOK_QUEUE_FILE, ['queue' => array_values($queue)]);
+}
+
+function enqueueWebhookRetry(string $event, array $data, int $attempt, string $lastError): void
+{
+    try {
+        withFileLock(WEBHOOK_QUEUE_FILE . '.lock', static function () use ($event, $data, $attempt, $lastError): void {
+            $queue = readWebhookQueue();
+            $queue[] = [
+                'id' => bin2hex(random_bytes(6)),
+                'event' => $event,
+                'data' => $data,
+                'attempts' => $attempt,
+                'next_at' => time() + min(3600, 60 * (2 ** max(0, $attempt - 1))),
+                'created_at' => date('c'),
+                'last_error' => $lastError,
+            ];
+            if (count($queue) > 200) {
+                $queue = array_slice($queue, -200);
+            }
+            writeWebhookQueue($queue);
+        });
+    } catch (Throwable $queueError) {
+        error_log('Help webhook queue write failed: ' . $queueError->getMessage());
+    }
+}
+
 function dispatchWebhook(string $event, array $data = []): void
 {
     try {
-        $settings = readSettings();
-        $url = trim((string) ($settings['webhook_url'] ?? ''));
-        if ($url === '' || filter_var($url, FILTER_VALIDATE_URL) === false) {
+        [$url, $secret] = webhookTarget();
+        if ($url === '') {
             return;
         }
-        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
-        $host = strtolower((string) parse_url($url, PHP_URL_HOST));
-        $localAllowed = getenv('HELP_WEBHOOK_ALLOW_LOCAL') === '1' && in_array($host, ['localhost', '127.0.0.1', '::1'], true);
-        if (!in_array($scheme, ['http', 'https'], true) || (!remoteUrlIsPublic($url) && !$localAllowed)) {
-            return;
-        }
-        $payload = json_encode([
-            'event' => $event,
-            'at' => date('c'),
-            'site' => 'Самопомощь · База знаний',
-            'data' => $data,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        $secret = (string) ($settings['webhook_secret'] ?? '');
-        $signature = $secret !== '' ? hash_hmac('sha256', $payload, $secret) : '';
-        $status = 0;
-        $error = '';
-        if (function_exists('curl_init')) {
-            $curl = curl_init($url);
-            if ($curl !== false) {
-                curl_setopt_array($curl, [
-                    CURLOPT_POST => true,
-                    CURLOPT_POSTFIELDS => $payload,
-                    CURLOPT_RETURNTRANSFER => true,
-                    CURLOPT_CONNECTTIMEOUT => 2,
-                    CURLOPT_TIMEOUT => 4,
-                    CURLOPT_HTTPHEADER => array_filter([
-                        'Content-Type: application/json',
-                        'User-Agent: HelpWebhook/1.0',
-                        $signature !== '' ? 'X-Help-Signature: sha256=' . $signature : null,
-                    ]),
-                ]);
-                $response = curl_exec($curl);
-                $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-                if ($response === false) {
-                    $error = curl_error($curl);
-                }
-                unset($curl);
-            }
-        } else {
-            $context = stream_context_create(['http' => [
-                'method' => 'POST',
-                'header' => "Content-Type: application/json\r\nUser-Agent: HelpWebhook/1.0\r\n"
-                    . ($signature !== '' ? 'X-Help-Signature: sha256=' . $signature . "\r\n" : ''),
-                'content' => $payload,
-                'timeout' => 4,
-                'ignore_errors' => true,
-            ]]);
-            $response = @file_get_contents($url, false, $context);
-            $status = $response === false ? 0 : 200;
-            if ($response === false) {
-                $error = 'request failed';
-            }
-        }
+        [$status, $error] = webhookDeliver($url, $secret, $event, $data);
+        $ok = $status >= 200 && $status < 300;
         appendJsonLine(WEBHOOK_LOG_FILE, [
             'at' => date('c'),
             'event' => $event,
             'status' => $status,
-            'ok' => $status >= 200 && $status < 300,
+            'ok' => $ok,
             'error' => $error,
+            'attempt' => 1,
         ]);
+        if (!$ok) {
+            enqueueWebhookRetry($event, $data, 1, $error !== '' ? $error : 'HTTP ' . $status);
+        }
     } catch (Throwable $error) {
         error_log('Help webhook failed: ' . $error->getMessage());
     }
+}
+
+/**
+ * Retry due queued webhook deliveries with exponential back-off.
+ *
+ * @return array{processed: int, sent: int, failed: int, pending: int}
+ */
+function processWebhookQueue(int $limit = 10): array
+{
+    $result = ['processed' => 0, 'sent' => 0, 'failed' => 0, 'pending' => count(readWebhookQueue())];
+    if (!is_file(WEBHOOK_QUEUE_FILE)) {
+        return $result;
+    }
+    [$url, $secret] = webhookTarget();
+    withFileLock(WEBHOOK_QUEUE_FILE . '.lock', static function () use ($limit, $url, $secret, &$result): void {
+        $queue = readWebhookQueue();
+        $now = time();
+        $keep = [];
+        $processed = 0;
+        $sent = 0;
+        $failed = 0;
+        foreach ($queue as $item) {
+            if (!is_array($item) || !isset($item['event'])) {
+                continue;
+            }
+            if ((int) ($item['next_at'] ?? 0) > $now || $processed >= $limit || $url === '') {
+                $keep[] = $item;
+                continue;
+            }
+            $processed++;
+            $attempt = (int) ($item['attempts'] ?? 0) + 1;
+            [$status, $error] = webhookDeliver($url, $secret, (string) $item['event'], is_array($item['data'] ?? null) ? $item['data'] : []);
+            $ok = $status >= 200 && $status < 300;
+            try {
+                appendJsonLine(WEBHOOK_LOG_FILE, [
+                    'at' => date('c'),
+                    'event' => (string) $item['event'],
+                    'status' => $status,
+                    'ok' => $ok,
+                    'error' => $error,
+                    'attempt' => $attempt,
+                    'retry' => true,
+                ]);
+            } catch (Throwable $logError) {
+                error_log('Help webhook retry log failed: ' . $logError->getMessage());
+            }
+            if ($ok) {
+                $sent++;
+                continue;
+            }
+            $failed++;
+            if ($attempt < 8) {
+                $item['attempts'] = $attempt;
+                $item['next_at'] = $now + min(3600, 60 * (2 ** max(0, $attempt - 1)));
+                $item['last_error'] = $error !== '' ? $error : 'HTTP ' . $status;
+                $keep[] = $item;
+            }
+        }
+        writeWebhookQueue($keep);
+        $result = ['processed' => $processed, 'sent' => $sent, 'failed' => $failed, 'pending' => count($keep)];
+    });
+    return $result;
+}
+
+function maybeProcessWebhookQueue(): void
+{
+    try {
+        if (!is_file(WEBHOOK_QUEUE_FILE) || readWebhookQueue() === []) {
+            return;
+        }
+        $stampFile = DATA_DIR . '/.webhook-queue-check';
+        $last = is_file($stampFile) ? (int) @file_get_contents($stampFile) : 0;
+        if ($last > 0 && time() - $last < 300) {
+            return;
+        }
+        @file_put_contents($stampFile, (string) time(), LOCK_EX);
+        processWebhookQueue(10);
+    } catch (Throwable $queueError) {
+        error_log('Help webhook queue check failed: ' . $queueError->getMessage());
+    }
+}
+
+/* ------------------------------------------------------- Content digest */
+
+/**
+ * Digest of broken links and stale (review-overdue) articles. Also includes
+ * external link failures from the last link check and expired publications.
+ */
+function contentDigest(?array $pages = null, ?int $now = null): array
+{
+    $now ??= time();
+    $pages ??= getPages();
+    $brokenInternal = brokenInternalLinks($pages);
+    $brokenLinks = [];
+    foreach ($brokenInternal as $slug => $missing) {
+        $brokenLinks[] = ['slug' => (string) $slug, 'missing' => array_values((array) $missing)];
+    }
+    $externalBroken = [];
+    $external = readExternalLinkResults();
+    foreach ((array) ($external['results'] ?? []) as $item) {
+        if (is_array($item) && empty($item['ok'])) {
+            $sources = [];
+            foreach ((array) ($item['sources'] ?? []) as $source) {
+                if (is_array($source)) {
+                    $sources[] = ['slug' => (string) ($source['slug'] ?? ''), 'title' => (string) ($source['title'] ?? '')];
+                }
+            }
+            $externalBroken[] = ['url' => (string) ($item['url'] ?? ''), 'note' => (string) ($item['note'] ?? ''), 'sources' => $sources];
+        }
+    }
+    $stale = [];
+    $expired = [];
+    $scheduled = 0;
+    foreach ($pages as $page) {
+        $slug = (string) $page['slug'];
+        $meta = pageMetaFor($slug);
+        if (pageReviewState($meta) === 'overdue') {
+            $days = reviewDaysLeft((string) ($meta['review_due'] ?? '')) ?? 0;
+            $stale[] = [
+                'slug' => $slug,
+                'title' => (string) $page['title'],
+                'review_due' => (string) ($meta['review_due'] ?? ''),
+                'days_overdue' => abs($days),
+            ];
+        }
+        $publication = pagePublicationState($meta, $now);
+        if ($publication === 'expired') {
+            $expired[] = ['slug' => $slug, 'title' => (string) $page['title'], 'expire_at' => (string) ($meta['expire_at'] ?? '')];
+        } elseif ($publication === 'scheduled') {
+            $scheduled++;
+        }
+    }
+    usort($stale, static fn(array $a, array $b): int => $b['days_overdue'] <=> $a['days_overdue']);
+    return [
+        'generated_at' => date('c', $now),
+        'counts' => [
+            'broken_internal' => count($brokenLinks),
+            'broken_external' => count($externalBroken),
+            'stale' => count($stale),
+            'expired' => count($expired),
+            'scheduled' => $scheduled,
+        ],
+        'broken_links' => $brokenLinks,
+        'external_broken' => $externalBroken,
+        'stale' => $stale,
+        'expired' => $expired,
+    ];
+}
+
+function contentDigestWebhookData(array $digest): array
+{
+    return [
+        'generated_at' => $digest['generated_at'],
+        'counts' => $digest['counts'],
+        'broken_links' => $digest['broken_links'],
+        'external_broken' => array_map(static fn(array $item): array => [
+            'url' => $item['url'], 'note' => $item['note'],
+            'sources' => array_column($item['sources'], 'slug'),
+        ], $digest['external_broken']),
+        'stale' => $digest['stale'],
+        'expired' => $digest['expired'],
+    ];
+}
+
+function renderDigestPage(array $pages, string $flash = '', string $flashKind = 'success'): void
+{
+    $user = requireAdminRead();
+    $readOnly = ($user['role'] ?? '') === 'observer';
+    $digest = contentDigest($pages);
+    $counts = $digest['counts'];
+    $content = $flash !== '' ? renderMessage($flash, $flashKind) : '';
+    $content .= '<div class="editor-heading"><a class="back-link" href="?action=admin">← В админку</a><h1>Дайджест проблем</h1>'
+        . '<p>Битые ссылки и устаревшие статьи одним списком. Дайджест можно отправить во внешнюю систему событием <code>content.digest</code>.</p></div>'
+        . '<div class="status-summary"><span>Битых внутренних ссылок: ' . $counts['broken_internal'] . '</span>'
+        . '<span>Недоступных внешних: ' . $counts['broken_external'] . '</span>'
+        . '<span>Устаревших статей: ' . $counts['stale'] . '</span>'
+        . '<span>Снято с публикации: ' . $counts['expired'] . '</span></div>';
+    if (!$readOnly) {
+        $content .= '<form method="post" action="?action=send-digest" class="inline-form">' . csrfField()
+            . '<button class="primary-button" type="submit">Отправить дайджест в webhook</button></form>';
+    }
+    $content .= '<section class="management-section"><h2>Битые внутренние ссылки</h2>';
+    if ($digest['broken_links'] === []) {
+        $content .= '<p class="empty-note">Битых внутренних ссылок нет.</p>';
+    } else {
+        $titles = [];
+        foreach ($pages as $page) {
+            $titles[(string) $page['slug']] = (string) $page['title'];
+        }
+        $content .= '<ul class="link-check-list">';
+        foreach ($digest['broken_links'] as $item) {
+            $content .= '<li class="link-check-item"><div><a href="?page=' . rawurlencode($item['slug']) . '">' . h($titles[$item['slug']] ?? $item['slug']) . '</a>'
+                . '<span class="link-check-slug">' . h($item['slug']) . '</span></div><ul>';
+            foreach ($item['missing'] as $target) {
+                $content .= '<li><code>[[' . h((string) $target) . ']]</code><span>статья не найдена</span></li>';
+            }
+            $content .= '</ul></li>';
+        }
+        $content .= '</ul>';
+    }
+    $content .= '</section><section class="management-section"><h2>Недоступные внешние ссылки</h2>';
+    if ($digest['external_broken'] === []) {
+        $content .= '<p class="empty-note">Недоступных внешних ссылок нет или проверка ещё не запускалась.</p>';
+    } else {
+        $content .= '<ul class="link-check-list">';
+        foreach ($digest['external_broken'] as $item) {
+            $sources = [];
+            foreach ($item['sources'] as $source) {
+                $sources[] = '<a href="?page=' . rawurlencode($source['slug']) . '">' . h($source['title'] !== '' ? $source['title'] : $source['slug']) . '</a>';
+            }
+            $content .= '<li class="link-check-item is-bad"><div><a href="' . h($item['url']) . '" target="_blank" rel="noopener noreferrer">' . h($item['url']) . '</a>'
+                . '<span class="link-check-status">' . h($item['note'] !== '' ? $item['note'] : 'недоступна') . '</span></div>'
+                . '<span class="field-help">В статьях: ' . implode(', ', $sources) . '</span></li>';
+        }
+        $content .= '</ul>';
+    }
+    $content .= '</section><section class="management-section"><h2>Устаревшие статьи</h2>';
+    if ($digest['stale'] === []) {
+        $content .= '<p class="empty-note">Просроченных статей нет.</p>';
+    } else {
+        $content .= '<ul class="review-list">';
+        foreach ($digest['stale'] as $item) {
+            $content .= '<li class="review-item"><div class="review-item-main"><a href="?page=' . rawurlencode($item['slug']) . '"><strong>' . h($item['title']) . '</strong></a>'
+                . '<span class="review-item-meta">Проверить до ' . h(formatReviewDate((string) strtotime($item['review_due']))) . ' · просрочено на ' . (int) $item['days_overdue'] . ' дн.</span></div></li>';
+        }
+        $content .= '</ul>';
+    }
+    $content .= '</section>';
+    if ($digest['expired'] !== []) {
+        $content .= '<section class="management-section"><h2>Снятые с публикации</h2><ul class="link-check-list">';
+        foreach ($digest['expired'] as $item) {
+            $content .= '<li class="link-check-item"><div><a href="?page=' . rawurlencode($item['slug']) . '">' . h($item['title']) . '</a>'
+                . '<span class="link-check-slug">до ' . h((string) $item['expire_at']) . '</span></div></li>';
+        }
+        $content .= '</ul></section>';
+    }
+    renderPageShell('Дайджест проблем', $pages, $user, $content);
 }
 
 /* -------------------------------------------------- Schema & integrity */
@@ -609,29 +910,47 @@ function integrityIssues(): array
     if (!is_file(SEARCH_INDEX_FILE)) {
         $issues[] = 'Поисковый индекс ещё не построен: data/search-index.json';
     }
+    if (is_file(AUDIT_FILE)) {
+        $auditCheck = verifyAuditChain();
+        if (empty($auditCheck['ok'])) {
+            $issues[] = 'Повреждена цепочка подписей журнала действий: ' . (string) $auditCheck['reason']
+                . (!empty($auditCheck['broken_at']) ? ' (запись ' . (int) $auditCheck['broken_at'] . ')' : '');
+        }
+    }
     return $issues;
 }
 
 function renderIntegrationsPage(array $pages, string $flash = '', string $flashKind = 'success'): void
 {
-    $user = requireAdmin();
+    $user = requireAdminRead();
+    $readOnly = ($user['role'] ?? '') === 'observer';
     $settings = readSettings();
     $oidc = oidcConfig();
     $ldap = ldapConfig();
     $webhookLog = is_file(WEBHOOK_LOG_FILE) ? array_slice(readJsonLines(WEBHOOK_LOG_FILE, 20), -8) : [];
+    $queue = readWebhookQueue();
     $content = $flash !== '' ? renderMessage($flash, $flashKind) : '';
     $content .= '<div class="editor-heading"><a class="back-link" href="?action=admin">← В админку</a><h1>Интеграции</h1>'
         . '<p>Webhook для внешних систем, RSS-лента и необязательный вход через OIDC/LDAP.</p></div>';
     $content .= '<section class="management-section"><h2>Webhook</h2>'
-        . '<p class="field-help">При изменении статей и новых отзывах сайт отправит JSON-событие на указанный адрес. Если задан секрет, подпись передаётся в заголовке <code>X-Help-Signature: sha256=…</code>.</p>'
-        . '<form method="post" action="?action=save-webhook" class="stack-form">' . csrfField()
-        . '<label>Адрес webhook<input type="url" name="webhook_url" value="' . h((string) ($settings['webhook_url'] ?? '')) . '" placeholder="https://example.com/hooks/help"></label>'
-        . '<label>Секрет подписи<input type="password" name="webhook_secret" value="' . h((string) ($settings['webhook_secret'] ?? '')) . '" autocomplete="off"></label>'
-        . '<button class="primary-button" type="submit">Сохранить webhook</button></form>';
+        . '<p class="field-help">При изменении статей, входах, смене пароля и новых отзывах сайт отправит JSON-событие на указанный адрес. Если задан секрет, подпись передаётся в заголовке <code>X-Help-Signature: sha256=…</code>. Неудачные отправки ставятся в очередь повторных попыток.</p>';
+    if (!$readOnly) {
+        $content .= '<form method="post" action="?action=save-webhook" class="stack-form">' . csrfField()
+            . '<label>Адрес webhook<input type="url" name="webhook_url" value="' . h((string) ($settings['webhook_url'] ?? '')) . '" placeholder="https://example.com/hooks/help"></label>'
+            . '<label>Секрет подписи<input type="password" name="webhook_secret" value="' . h((string) ($settings['webhook_secret'] ?? '')) . '" autocomplete="off"></label>'
+            . '<button class="primary-button" type="submit">Сохранить webhook</button></form>';
+    }
+    $content .= '<p class="field-help">В очереди повторных отправок: ' . count($queue) . '.</p>'
+        . '<div class="backup-actions">'
+        . ($readOnly ? '' : '<form method="post" action="?action=process-webhook-queue" class="inline-form">' . csrfField()
+            . '<button class="secondary-button" type="submit">Повторить отправки из очереди</button></form>')
+        . '<a class="secondary-button" href="?action=export-webhook-log">Экспорт журнала отправок (CSV)</a>'
+        . '<a class="secondary-button" href="?action=export-webhook-log&amp;format=jsonl">JSONL</a></div>';
     if ($webhookLog !== []) {
         $content .= '<h3>Последние отправки</h3><ul class="management-list">';
         foreach ($webhookLog as $entry) {
-            $content .= '<li><span>' . h((string) ($entry['event'] ?? '')) . ' · HTTP ' . (int) ($entry['status'] ?? 0) . '</span><span class="field-help">'
+            $content .= '<li><span>' . h((string) ($entry['event'] ?? '')) . ' · HTTP ' . (int) ($entry['status'] ?? 0)
+                . (!empty($entry['attempt']) && (int) $entry['attempt'] > 1 ? ' · попытка ' . (int) $entry['attempt'] : '') . '</span><span class="field-help">'
                 . h((string) ($entry['at'] ?? '')) . (!empty($entry['error']) ? ' · ' . h((string) $entry['error']) : '') . '</span></li>';
         }
         $content .= '</ul>';

@@ -186,6 +186,173 @@ function trashEmpty(): int
     return $count;
 }
 
+function cleanupTrash(?int $keepDays = null): int
+{
+    $keepDays ??= (int) (readSettings()['trash_keep_days'] ?? 0);
+    if ($keepDays <= 0) {
+        return 0;
+    }
+    $cutoff = time() - $keepDays * 86400;
+    $removed = 0;
+    foreach (trashEntries() as $item) {
+        if ((int) ($item['deleted_at'] ?? 0) > 0 && (int) $item['deleted_at'] < $cutoff) {
+            try {
+                trashDelete((string) $item['id']);
+                $removed++;
+            } catch (Throwable $cleanupError) {
+                error_log('Help trash cleanup failed: ' . $cleanupError->getMessage());
+            }
+        }
+    }
+    return $removed;
+}
+
+function maybeCleanupTrash(): void
+{
+    $stampFile = DATA_DIR . '/trash-cleanup.json';
+    $last = 0;
+    if (is_file($stampFile)) {
+        $decoded = json_decode((string) @file_get_contents($stampFile), true);
+        $last = is_array($decoded) ? (int) ($decoded['at'] ?? 0) : 0;
+    }
+    if ($last > 0 && time() - $last < 21600) {
+        return;
+    }
+    try {
+        $removed = cleanupTrash();
+        if ($removed > 0) {
+            auditLog('Автоочистка корзины', 'удалено статей: ' . $removed);
+        }
+        writeJsonAtomic($stampFile, ['at' => time(), 'removed' => $removed]);
+    } catch (Throwable $cleanupError) {
+        error_log('Help trash cleanup check failed: ' . $cleanupError->getMessage());
+    }
+}
+
+/* ------------------------------------------------------------------ Tags */
+
+function tagUsage(array $pages): array
+{
+    $usage = [];
+    foreach ($pages as $page) {
+        foreach (normalizeTagList((array) ($page['tags'] ?? [])) as $tag) {
+            $usage[$tag] = ($usage[$tag] ?? 0) + 1;
+        }
+    }
+    uksort($usage, static fn(string $a, string $b): int => strcasecmp($a, $b));
+    return $usage;
+}
+
+function tagNameValid(string $tag): string
+{
+    $tag = trim(preg_replace('/\s+/u', ' ', $tag) ?? $tag);
+    if ($tag === '' || unicodeLength($tag) > 40 || preg_match('/[\p{C}]/u', $tag) === 1) {
+        throw new RuntimeException('Тег должен содержать от 1 до 40 печатных символов.');
+    }
+    return $tag;
+}
+
+function replaceTagsAcrossPages(callable $transform): int
+{
+    $lock = fopen(PAGE_META_FILE . '.lock', 'c');
+    if ($lock === false || !flock($lock, LOCK_EX)) {
+        throw new RuntimeException('Не удалось заблокировать метаданные статей.');
+    }
+    $changed = 0;
+    try {
+        $map = readPageMetaMap();
+        foreach ($map as $slug => $meta) {
+            if (!is_array($meta)) {
+                continue;
+            }
+            $old = normalizeTagList((array) ($meta['tags'] ?? []));
+            $new = normalizeTagList($transform($old));
+            if ($new !== $old) {
+                $map[$slug] = array_replace(defaultPageMeta(), $meta, ['tags' => $new]);
+                $changed++;
+            }
+        }
+        if ($changed > 0) {
+            writePageMetaMap($map);
+        }
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+    if ($changed > 0) {
+        rebuildSearchIndex();
+    }
+    return $changed;
+}
+
+function renameTag(string $old, string $new): int
+{
+    $old = tagNameValid($old);
+    $new = tagNameValid($new);
+    if (lowerText($old) === lowerText($new)) {
+        return 0;
+    }
+    return replaceTagsAcrossPages(static function (array $tags) use ($old, $new): array {
+        $result = [];
+        foreach ($tags as $tag) {
+            $result[] = lowerText($tag) === lowerText($old) ? $new : $tag;
+        }
+        return $result;
+    });
+}
+
+function mergeTags(string $source, string $target): int
+{
+    $source = tagNameValid($source);
+    $target = tagNameValid($target);
+    if (lowerText($source) === lowerText($target)) {
+        throw new RuntimeException('Нельзя объединить тег с самим собой.');
+    }
+    return replaceTagsAcrossPages(static function (array $tags) use ($source, $target): array {
+        $result = [];
+        foreach ($tags as $tag) {
+            $result[] = lowerText($tag) === lowerText($source) ? $target : $tag;
+        }
+        return $result;
+    });
+}
+
+function renderTagsPage(array $pages, string $flash = '', string $flashKind = 'success'): void
+{
+    $user = requireEditor();
+    $usage = tagUsage($pages);
+    $content = $flash !== '' ? renderMessage($flash, $flashKind) : '';
+    $content .= '<div class="editor-heading"><a class="back-link" href="?action=admin">← В админку</a><h1>Теги</h1>'
+        . '<p>Переименование меняет тег во всех статьях. Объединение переносит статьи с одного тега на другой и убирает исходный тег.</p></div>';
+    if ($usage === []) {
+        $content .= '<p class="empty-note">Тегов пока нет — добавьте их в редакторе статьи.</p>';
+    } else {
+        $content .= '<ul class="management-list tag-list">';
+        foreach ($usage as $tag => $count) {
+            $content .= '<li class="tag-row"><div><strong>#' . h($tag) . '</strong><span class="field-help">Статей: ' . $count . '</span></div>'
+                . '<div class="trash-actions">'
+                . '<form method="post" action="?action=rename-tag" class="inline-form">' . csrfField()
+                . '<input type="hidden" name="old" value="' . h($tag) . '">'
+                . '<label class="sr-only" for="rename-tag-' . h(md5($tag)) . '">Новое имя тега #' . h($tag) . '</label>'
+                . '<input id="rename-tag-' . h(md5($tag)) . '" name="new" value="' . h($tag) . '" required maxlength="40">'
+                . '<button class="tool-button" type="submit">Переименовать</button></form>'
+                . '<form method="post" action="?action=merge-tag" class="inline-form" data-confirm="Объединить тег #' . h($tag) . ' с другим?">' . csrfField()
+                . '<input type="hidden" name="source" value="' . h($tag) . '">'
+                . '<label class="sr-only" for="merge-tag-' . h(md5($tag)) . '">Целевой тег для #' . h($tag) . '</label>'
+                . '<input id="merge-tag-' . h(md5($tag)) . '" name="target" list="all-tags" placeholder="В тег…" required maxlength="40">'
+                . '<button class="tool-button" type="submit">Объединить</button></form>'
+                . '</div></li>';
+        }
+        $content .= '</ul>';
+    }
+    $options = '';
+    foreach (array_keys($usage) as $tag) {
+        $options .= '<option value="' . h($tag) . '"></option>';
+    }
+    $content .= '<datalist id="all-tags">' . $options . '</datalist>';
+    renderPageShell('Теги', $pages, $user, $content);
+}
+
 function renderTrashPage(array $pages, string $flash = '', string $flashKind = 'success'): void
 {
     $user = requireEditor();
@@ -339,8 +506,9 @@ function renderBulkPage(array $pages, string $flash = '', string $flashKind = 's
     $content .= '<section class="management-section"><h2>Экспорт и импорт справочника</h2>'
         . '<p class="field-help">ZIP-архив содержит статьи с вложениями, метаданные, общие блоки и перенаправления. Учётные записи, журналы и настройки не включаются.</p>'
         . '<div class="backup-actions"><a class="primary-button" href="?action=export-content">Скачать ZIP справочника</a></div>'
-        . '<form method="post" action="?action=import-content" enctype="multipart/form-data" class="stack-form" data-confirm="Импортировать статьи из архива? Совпадающие адреса будут заменены (старые версии сохранятся в истории).">' . csrfField()
-        . '<label>ZIP-архив справочника<input type="file" name="archive" accept=".zip,application/zip" required></label>'
+        . '<form method="post" action="?action=import-content" enctype="multipart/form-data" class="stack-form" data-confirm="Импортировать статьи из архива или файлов Markdown? Совпадающие адреса будут заменены (старые версии сохранятся в истории).">' . csrfField()
+        . '<label>ZIP-архив справочника или файлы Markdown<input type="file" name="files[]" accept=".zip,.md,.markdown,.txt,application/zip,text/markdown,text/plain" multiple required></label>'
+        . '<p class="field-help">Поддерживаются ZIP-архив экспорта справочника, ZIP с файлами <code>.md</code> (папки становятся разделами) и отдельные файлы Markdown. В начале файла можно указать front matter: <code>title</code>, <code>slug</code>, <code>category</code>, <code>type</code>, <code>tags</code>, <code>publish_at</code>, <code>expire_at</code>.</p>'
         . '<button class="secondary-button" type="submit">Импортировать справочник</button></form></section>';
     renderPageShell('Массовые операции', $pages, $user, $content);
 }
@@ -551,6 +719,186 @@ function importContentArchive(string $archive, string $username): array
             backupRemoveTree($temp);
         }
     }
+}
+
+/* --------------------------------------------- Markdown / ZIP bulk import */
+
+function slugFromArticleName(string $name): string
+{
+    $base = pathinfo($name, PATHINFO_FILENAME);
+    $slug = transliterateRu($base);
+    $slug = preg_replace('/[^a-z0-9]+/', '-', $slug) ?? '';
+    $slug = trim($slug, '-');
+    $slug = substr($slug, 0, 60);
+    return validSlug($slug) ? $slug : 'article';
+}
+
+function uniqueArticleSlug(string $base): string
+{
+    $slug = substr($base, 0, 56);
+    $base = $slug;
+    $suffix = 2;
+    while (is_file(pagePath($slug))) {
+        $slug = $base . '-' . $suffix;
+        $suffix++;
+    }
+    return $slug;
+}
+
+/**
+ * Parse optional YAML-like front matter (--- key: value ---) at the top of a
+ * Markdown file. Returns [meta, markdownBody].
+ */
+function parseMarkdownFrontMatter(string $markdown, string $fallbackTitle): array
+{
+    $markdown = str_replace(["\r\n", "\r"], "\n", $markdown);
+    $meta = [];
+    if (preg_match('/^---\n(.*?)\n---\n?/s', $markdown, $match) === 1) {
+        foreach (explode("\n", $match[1]) as $line) {
+            if (preg_match('/^\s*([A-Za-z_]+)\s*:\s*(.*)$/', $line, $pair) !== 1) {
+                continue;
+            }
+            $key = strtolower($pair[1]);
+            $value = trim($pair[2]);
+            if (strlen($value) >= 2 && (($value[0] === '"' && str_ends_with($value, '"')) || ($value[0] === "'" && str_ends_with($value, "'")))) {
+                $value = substr($value, 1, -1);
+            }
+            if ($key === 'tags') {
+                $meta['tags'] = array_values(array_filter(array_map('trim', explode(',', trim($value, '[]')))));
+            } elseif (in_array($key, ['title', 'slug', 'category', 'type', 'publish_at', 'expire_at'], true)) {
+                $meta[$key] = $value;
+            }
+        }
+        $markdown = ltrim(substr($markdown, strlen($match[0])));
+    }
+    if (trim($markdown) === '') {
+        $markdown = '# ' . $fallbackTitle . "\n";
+    }
+    if (preg_match('/^\s*#\s+.+/m', $markdown) !== 1) {
+        $markdown = '# ' . $fallbackTitle . "\n\n" . ltrim($markdown);
+    }
+    return [$meta, $markdown];
+}
+
+/**
+ * Import a single .md file or a ZIP archive of Markdown files. ZIP archives
+ * that look like a help-content export are delegated to importContentArchive().
+ *
+ * @return array{articles: string[], snippets: int, meta: int}
+ */
+function importMarkdownContent(string $archive, string $originalName, string $username): array
+{
+    $extension = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
+    if (in_array($extension, ['md', 'markdown', 'txt'], true)) {
+        $contents = file_get_contents($archive);
+        if ($contents === false) {
+            throw new RuntimeException('Не удалось прочитать файл Markdown.');
+        }
+        $slug = importMarkdownArticle($contents, $originalName, $username);
+        rebuildSearchIndex();
+        return ['articles' => [$slug], 'snippets' => 0, 'meta' => 0];
+    }
+    if (!class_exists('ZipArchive')) {
+        throw new RuntimeException('Модуль ZIP в PHP не включён.');
+    }
+    $zip = new ZipArchive();
+    if ($zip->open($archive) !== true) {
+        throw new RuntimeException('Не удалось открыть ZIP-архив.');
+    }
+    try {
+        $isContentArchive = $zip->locateName('content/manifest.json') !== false
+            || $zip->locateName('content/articles') !== false;
+        if ($isContentArchive) {
+            return importContentArchive($archive, $username);
+        }
+        if ($zip->numFiles > 2000) {
+            throw new RuntimeException('В архиве слишком много файлов.');
+        }
+        $files = [];
+        $totalBytes = 0;
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $stat = $zip->statIndex($i);
+            if (!is_array($stat) || !isset($stat['name']) || str_ends_with((string) $stat['name'], '/')) {
+                continue;
+            }
+            $name = str_replace('\\', '/', (string) $stat['name']);
+            if (str_contains($name, '..') || str_starts_with($name, '/') || preg_match('/^[A-Za-z]:/', $name) === 1) {
+                throw new RuntimeException('Недопустимый путь в архиве: ' . $name);
+            }
+            if (!in_array(strtolower(pathinfo($name, PATHINFO_EXTENSION)), ['md', 'markdown', 'txt'], true)) {
+                continue;
+            }
+            $totalBytes += (int) ($stat['size'] ?? 0);
+            if ($totalBytes > 50 * 1024 * 1024) {
+                throw new RuntimeException('Архив Markdown слишком большой (максимум 50 МБ текста).');
+            }
+            $stream = $zip->getStream($name);
+            if ($stream === false) {
+                throw new RuntimeException('Не удалось прочитать файл из архива: ' . $name);
+            }
+            $contents = stream_get_contents($stream);
+            fclose($stream);
+            if ($contents === false) {
+                throw new RuntimeException('Не удалось прочитать файл из архива: ' . $name);
+            }
+            $files[$name] = $contents;
+        }
+        if ($files === []) {
+            throw new RuntimeException('В архиве не найдено файлов Markdown (.md).');
+        }
+        $imported = [];
+        foreach ($files as $name => $contents) {
+            $folder = trim(dirname($name), './');
+            $imported[] = importMarkdownArticle($contents, basename($name), $username, $folder !== '.' && $folder !== '' ? basename($folder) : '');
+        }
+        rebuildSearchIndex();
+        return ['articles' => $imported, 'snippets' => 0, 'meta' => 0];
+    } finally {
+        $zip->close();
+    }
+}
+
+function importMarkdownArticle(string $contents, string $filename, string $username, string $folderCategory = ''): string
+{
+    if (strlen($contents) > 1_000_000) {
+        throw new RuntimeException('Файл Markdown больше 1 МБ: ' . $filename);
+    }
+    $fallbackTitle = trim(pathinfo($filename, PATHINFO_FILENAME));
+    [$meta, $markdown] = parseMarkdownFrontMatter($contents, $fallbackTitle !== '' ? $fallbackTitle : 'Статья');
+    $title = trim((string) ($meta['title'] ?? ''));
+    if ($title === '') {
+        $title = pageTitle($markdown, $fallbackTitle !== '' ? $fallbackTitle : 'Статья');
+    }
+    $title = unicodeLength($title) > 120 ? firstCharacters($title, 120) : $title;
+    $markdown = preg_replace('/^\s*#\s+.+(?:\R|$)/u', '', $markdown, 1) ?? $markdown;
+    $markdown = '# ' . $title . "\n\n" . ltrim($markdown);
+    $explicitSlug = isset($meta['slug']) && is_string($meta['slug']) && validSlug($meta['slug']) ? $meta['slug'] : '';
+    $slug = $explicitSlug !== '' ? $explicitSlug : uniqueArticleSlug(slugFromArticleName($filename));
+    if ($explicitSlug !== '' && is_file(pagePath($slug))) {
+        $old = file_get_contents(pagePath($slug));
+        if (is_string($old)) {
+            snapshotPage($slug, $old, $username);
+        }
+    }
+    savePage($slug, $markdown);
+    $category = trim((string) ($meta['category'] ?? ''));
+    if ($category === '') {
+        $category = $folderCategory !== '' ? $folderCategory : 'Общее';
+    }
+    if (unicodeLength($category) > 60 || preg_match('/[\p{C}]/u', $category) === 1) {
+        $category = 'Общее';
+    }
+    $fields = [
+        'category' => $category,
+        'type' => normalizePageType((string) ($meta['type'] ?? 'article')),
+        'tags' => normalizeTagList((array) ($meta['tags'] ?? [])),
+        'publish_at' => normalizePublicationDate((string) ($meta['publish_at'] ?? '')),
+        'expire_at' => normalizePublicationDate((string) ($meta['expire_at'] ?? '')),
+        'updated_at' => time(),
+        'updated_by' => $username,
+    ];
+    updatePageMeta($slug, $fields);
+    return $slug;
 }
 
 /* -------------------------------------------------------- External links */

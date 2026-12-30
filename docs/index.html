@@ -372,7 +372,46 @@ section:last-of-type { padding-bottom: 84px; }
   font-family: var(--mono);
   font-size: 11px;
 }
-.side-nav { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; max-height: 440px; padding-right: 2px; }
+.demo-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.demo-filters select {
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  color: var(--ink-soft);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font: inherit;
+  font-size: 12px;
+}
+.article-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 0 0 14px; }
+.demo-tool {
+  padding: 5px 10px;
+  color: var(--ink-soft);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.demo-tool:hover { color: var(--ink); border-color: var(--focus); }
+.demo-tool[aria-pressed="true"] { color: var(--ink); background: var(--route); border-color: var(--route-deep); }
+.demo-toc {
+  margin: 18px 0;
+  padding: 12px 16px;
+  background: #eef1e8;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: 12.5px;
+}
+.demo-toc strong { display: block; margin-bottom: 6px; color: var(--ink); }
+.demo-toc ol { margin: 0; padding-left: 1.2em; }
+.demo-toc a { color: var(--ink-soft); }
+.article-end-note { margin: 0; }
+.app-article.text-mode { max-width: none; }
+.app-article.text-mode .article-body { max-width: 68ch; color: var(--ink); font-size: 15px; }
+.app-article.text-mode .article-body a { text-decoration: underline; }
+.side-nav { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; max-height: 396px; padding-right: 2px; }
 .side-group { display: grid; gap: 2px; }
 .side-group-title {
   margin: 0 0 4px;
@@ -796,7 +835,7 @@ section:last-of-type { padding-bottom: 84px; }
       <div class="section-head">
         <p class="eyebrow">Попробуйте</p>
         <h2 id="demo-title">Так выглядит справочник</h2>
-        <p>Переключайте статьи, ищите по словам и оценивайте материалы. Всё работает прямо на этой странице, без сервера.</p>
+        <p>Переключайте статьи, ищите по словам, фильтруйте по типу и тегу, включайте текстовый режим (клавиша <kbd>T</kbd>) и оценивайте материалы. Всё работает прямо на этой странице, без сервера.</p>
       </div>
 
       <div class="app-window">
@@ -816,6 +855,19 @@ section:last-of-type { padding-bottom: 84px; }
               <input type="search" id="demo-search" placeholder="Найти инструкцию" autocomplete="off" aria-label="Поиск по демо-статьям" aria-controls="side-nav">
               <kbd>/</kbd>
             </label>
+            <div class="demo-filters">
+              <select id="demo-type" aria-label="Фильтр по типу статьи">
+                <option value="">Все типы</option>
+                <option value="article">Статья</option>
+                <option value="instruction">Инструкция</option>
+                <option value="faq">Вопрос и ответ</option>
+                <option value="checklist">Чек-лист</option>
+                <option value="policy">Правила</option>
+              </select>
+              <select id="demo-tag" aria-label="Фильтр по тегу">
+                <option value="">Все теги</option>
+              </select>
+            </div>
             <nav class="side-nav" id="side-nav" aria-label="Статьи демо-справочника"></nav>
             <p class="side-empty" id="side-empty" hidden>По запросу ничего не найдено. Попробуйте другое слово.</p>
             <div class="side-foot"><span class="status-dot" aria-hidden="true"></span> Локальная база знаний</div>
@@ -848,7 +900,7 @@ section:last-of-type { padding-bottom: 84px; }
         <article class="feature">
           <span class="feature-num" aria-hidden="true">03</span>
           <h3>Роли, вход и журнал действий</h3>
-          <p>Администратор и редактор, защита от перебора пароля, завершение чужих сеансов, журнал входов и правок с нормализованным клиентом вместо сырого User-Agent.</p>
+          <p>Администратор, редактор и наблюдатель только для чтения. Вход по паролю, TOTP и passkeys (WebAuthn), защита от перебора, завершение чужих сеансов, отдельный журнал входов и аудит с HMAC-цепочкой.</p>
         </article>
         <article class="feature">
           <span class="feature-num" aria-hidden="true">04</span>
@@ -863,7 +915,22 @@ section:last-of-type { padding-bottom: 84px; }
         <article class="feature">
           <span class="feature-num" aria-hidden="true">06</span>
           <h3>Поиск, разделы и навигация</h3>
-          <p>Поиск с фрагментами и синонимами, закреплённые статьи, разделы с собственным порядком, обратные ссылки, проверка битых ссылок и подсказки для администратора.</p>
+          <p>Поиск с фрагментами и синонимами, фильтры по разделам, типам и тегам, закреплённые статьи, разделы с собственным порядком, обратные ссылки и проверка битых ссылок.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-num" aria-hidden="true">07</span>
+          <h3>Публикация, теги и массовый импорт</h3>
+          <p>Отложенная публикация и срок снятия с публикации, откат версии в один клик, переименование и слияние тегов, пакетная загрузка статей из ZIP и Markdown, автоочистка корзины через заданное число дней.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-num" aria-hidden="true">08</span>
+          <h3>Эксплуатация и контроль</h3>
+          <p>Дайджест битых ссылок и устаревших статей, webhook с повторными попытками и экспортом журнала, проверка и ротация ключа шифрованных резервных копий по расписанию.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-num" aria-hidden="true">09</span>
+          <h3>Доступность и безопасность</h3>
+          <p>Тёмная тема с проверкой контраста WCAG, горячие клавиши, текстовый режим, поддержка reduced-motion и high-contrast, CSP без inline-стилей, уведомления о входе и смене пароля.</p>
         </article>
       </div>
     </div>
@@ -919,7 +986,7 @@ section:last-of-type { padding-bottom: 84px; }
                 <li><div><strong>Доступ к рабочей почте</strong><small>«Помогло, но пришлось перезаходить»</small></div><span class="pill pill-new">Новый</span></li>
                 <li><div><strong>Печать и сканирование</strong><small>«Добавьте модель принтера в пример»</small></div><span class="pill pill-done">Завершён</span></li>
               </ul>
-              <p class="admin-note">В рабочей версии здесь же видны архив отзывов, жалобы без ответа, просроченные статьи и журнал действий.</p>
+              <p class="admin-note">В рабочей версии здесь же видны архив отзывов, жалобы без ответа, просроченные статьи, дайджест проблем, журнал действий и журнал входов. Роль «наблюдатель» открывает админку только для чтения.</p>
             </div>
           </div>
         </div>
@@ -1151,9 +1218,26 @@ chmod +x run.sh
   var sideNav = document.getElementById('side-nav');
   var articleEl = document.getElementById('app-article');
   var searchInput = document.getElementById('demo-search');
+  var typeFilter = document.getElementById('demo-type');
+  var tagFilter = document.getElementById('demo-tag');
   var sideEmpty = document.getElementById('side-empty');
   var pageCount = document.getElementById('page-count');
   var appUrl = document.getElementById('app-url');
+  var textMode = false;
+
+  var knownTags = [];
+  articles.forEach(function (article) {
+    (article.tags || []).forEach(function (tag) {
+      if (knownTags.indexOf(tag) === -1) knownTags.push(tag);
+    });
+  });
+  knownTags.sort();
+  knownTags.forEach(function (tag) {
+    var option = document.createElement('option');
+    option.value = tag;
+    option.textContent = '#' + tag;
+    tagFilter.appendChild(option);
+  });
 
   function plural(n, one, few, many) {
     var mod10 = n % 10;
@@ -1165,8 +1249,13 @@ chmod +x run.sh
 
   function renderSidebar() {
     var query = (searchInput.value || '').trim().toLowerCase();
+    var selectedType = typeFilter.value;
+    var selectedTag = tagFilter.value;
     var matched = articles.filter(function (article) {
-      return query === '' || searchIndex[article.slug].indexOf(query) !== -1;
+      if (query !== '' && searchIndex[article.slug].indexOf(query) === -1) return false;
+      if (selectedType !== '' && article.type !== selectedType) return false;
+      if (selectedTag !== '' && (article.tags || []).indexOf(selectedTag) === -1) return false;
+      return true;
     });
     pageCount.textContent = matched.length + ' ' + plural(matched.length, 'статья', 'статьи', 'статей');
     sideNav.innerHTML = '';
@@ -1215,13 +1304,29 @@ chmod +x run.sh
     var articleTags = (article.tags || []).map(function (tag) {
       return '<span class="tag-chip">#' + tag + '</span>';
     }).join('');
+    var headings = [];
+    var temp = document.createElement('div');
+    temp.innerHTML = article.html;
+    temp.querySelectorAll('h2').forEach(function (heading) {
+      if (heading.id) headings.push({ id: heading.id, text: heading.textContent });
+    });
+    var toc = headings.length > 0
+      ? '<nav class="demo-toc" aria-label="Содержание статьи"><strong>Содержание</strong><ol>' + headings.map(function (heading) {
+        return '<li><a href="#' + heading.id + '" data-toc="' + heading.id + '">' + heading.text + '</a></li>';
+      }).join('') + '</ol></nav>'
+      : '';
+    var tools = '<div class="article-tools"><button class="demo-tool" type="button" data-demo-text-mode aria-pressed="' + String(textMode) + '">' +
+      (textMode ? 'Обычный вид' : 'Текстовый режим') + '</button></div>';
+    articleEl.className = 'app-article' + (textMode ? ' text-mode' : '');
     articleEl.innerHTML = [
+      tools,
       '<p class="breadcrumb"><a href="#demo" data-home>Главная</a><span>/</span>' + article.category + '</p>',
       '<h1>' + article.title + '</h1>',
       '<p class="article-meta">' + (typeLabels[article.type] || 'Статья') + ' · база знаний · обновлено ' + article.updated + ', demo-editor</p>',
       articleTags ? '<p class="article-tags" aria-label="Теги статьи">' + articleTags + '</p>' : '',
       '<div class="article-body">' + article.html + '</div>',
-      '<div class="article-end"><span class="end-mark" aria-hidden="true">✓</span><p style="margin:0">Это всё по этой теме</p></div>',
+      textMode ? toc : '',
+      '<div class="article-end"><span class="end-mark" aria-hidden="true">✓</span><p class="article-end-note">Это всё по этой теме</p></div>',
       '<section class="feedback" aria-label="Оценка статьи">',
       '<h2>Статья помогла?</h2>',
       '<p>Ваш голос поможет редактору понять, что улучшить.</p>',
@@ -1235,6 +1340,11 @@ chmod +x run.sh
     ].join('');
     appUrl.textContent = 'help.local/?page=' + article.slug;
     articleEl.scrollTop = 0;
+  }
+
+  function toggleTextMode() {
+    textMode = !textMode;
+    renderArticle();
   }
 
   function updateVoteUi(statusText) {
@@ -1294,10 +1404,24 @@ chmod +x run.sh
     var voteButton = event.target.closest('[data-vote]');
     if (voteButton) {
       handleVote(voteButton.getAttribute('data-vote'));
+      return;
+    }
+    var textButton = event.target.closest('[data-demo-text-mode]');
+    if (textButton) {
+      toggleTextMode();
+      return;
+    }
+    var tocLink = event.target.closest('[data-toc]');
+    if (tocLink) {
+      event.preventDefault();
+      var heading = document.getElementById(tocLink.getAttribute('data-toc'));
+      if (heading) heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   });
 
   searchInput.addEventListener('input', renderSidebar);
+  typeFilter.addEventListener('change', renderSidebar);
+  tagFilter.addEventListener('change', renderSidebar);
   searchInput.addEventListener('keydown', function (event) {
     if (event.key === 'Escape') {
       searchInput.value = '';
@@ -1311,10 +1435,16 @@ chmod +x run.sh
   });
 
   document.addEventListener('keydown', function (event) {
-    if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     var target = event.target;
     var tag = target && target.tagName ? target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (target && target.isContentEditable)) return;
+    if (event.key === 't' || event.key === 'T' || event.key === 'е' || event.key === 'Е') {
+      event.preventDefault();
+      toggleTextMode();
+      return;
+    }
+    if (event.key !== '/') return;
     event.preventDefault();
     var demo = document.getElementById('demo');
     if (demo.getBoundingClientRect().top > window.innerHeight * 0.6) {

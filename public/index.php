@@ -46,6 +46,10 @@ const SCHEMA_FILE = DATA_DIR . '/schema.json';
 const LINK_CHECK_FILE = DATA_DIR . '/link-check.json';
 const RATE_LIMIT_FILE = DATA_DIR . '/rate-limit.json';
 const WEBHOOK_LOG_FILE = DATA_DIR . '/webhook-log.jsonl';
+const WEBHOOK_QUEUE_FILE = DATA_DIR . '/webhook-queue.json';
+const LOGIN_LOG_FILE = DATA_DIR . '/login-log.jsonl';
+const AUDIT_KEY_FILE = DATA_DIR . '/audit.key';
+const BACKUP_VERIFY_FILE = DATA_DIR . '/backup-verify.json';
 const OIDC_CONFIG_FILE = DATA_DIR . '/oidc.json';
 const LDAP_CONFIG_FILE = DATA_DIR . '/ldap.json';
 const OIDC_JWKS_FILE = DATA_DIR . '/oidc-jwks.json';
@@ -76,6 +80,7 @@ require_once ROOT . '/lib/admin.php';
 require_once ROOT . '/lib/extensions.php';
 require_once ROOT . '/lib/platform.php';
 require_once ROOT . '/lib/oidc.php';
+require_once ROOT . '/lib/webauthn.php';
 sendSecurityHeaders();
 
 foreach ([DATA_DIR, PAGES_DIR, ARTICLES_DIR, UPLOADS_DIR, STAGING_DIR, ICONS_DIR, HISTORY_DIR, DRAFTS_DIR, TRASH_DIR] as $directory) {
@@ -103,6 +108,9 @@ if (!isset($_SESSION['csrf'])) {
 try {
     migrateLegacyStorage();
     migrateSchema();
+    maybeCleanupTrash();
+    maybeProcessWebhookQueue();
+    maybeVerifyBackup();
 } catch (Throwable $migrationError) {
     error_log('Help storage migration failed: ' . $migrationError->getMessage());
 }
@@ -434,12 +442,143 @@ try {
                     $_SESSION['flash_kind'] = 'success';
                     redirectTo('action=2fa');
                 }
-                finishLogin($loginCandidate);
+                finishLogin($loginCandidate, 'password');
             }
             registerLoginFailure($username);
             rateLimitRegister($rateKey, 20, 900);
             auditLog('Неудачный вход', $username !== '' ? $username : 'без логина');
+            loginLog($username, 'login_failed', 'Неверный логин или пароль', 'failure');
             throw new RuntimeException('Не удалось войти. Проверьте логин и пароль.');
+        }
+
+        if ($action === 'webauthn-register-options') {
+            $editor = requireAuthenticated();
+            try {
+                $username = (string) $editor['username'];
+                sendJson(['ok' => true, 'publicKey' => webauthnRegistrationOptions($username, $username, webauthnUserCredentials($username))]);
+            } catch (Throwable $webauthnError) {
+                sendJson(['ok' => false, 'error' => $webauthnError->getMessage()], 400);
+            }
+        }
+
+        if ($action === 'webauthn-register') {
+            $editor = requireAuthenticated();
+            try {
+                $payload = json_decode((string) ($_POST['payload'] ?? ''), true);
+                if (!is_array($payload)) {
+                    throw new RuntimeException('Некорректные данные passkey.');
+                }
+                $challenge = $_SESSION['webauthn_challenge'] ?? null;
+                if (!is_array($challenge) || ($challenge['type'] ?? '') !== 'registration'
+                    || (int) ($challenge['expires'] ?? 0) < time()
+                    || !hash_equals((string) ($challenge['username'] ?? ''), (string) $editor['username'])) {
+                    throw new RuntimeException('Время регистрации passkey истекло. Попробуйте снова.');
+                }
+                unset($_SESSION['webauthn_challenge']);
+                $verified = webauthnVerifyRegistration(
+                    base64UrlDecode((string) ($payload['clientDataJSON'] ?? '')),
+                    (string) ($payload['attestationObject'] ?? ''),
+                    (string) $challenge['value'],
+                    webauthnOrigin(),
+                    webauthnRpId()
+                );
+                webauthnAddCredential((string) $editor['username'], $verified, (string) ($payload['name'] ?? 'Passkey'));
+                auditLog('Добавлен passkey', (string) $editor['username']);
+                loginLog((string) $editor['username'], 'passkey_registered', 'Зарегистрирован passkey');
+                sendJson(['ok' => true]);
+            } catch (Throwable $webauthnError) {
+                sendJson(['ok' => false, 'error' => $webauthnError->getMessage()], 400);
+            }
+        }
+
+        if ($action === 'webauthn-remove') {
+            $editor = requireAuthenticated();
+            $credentialId = trim((string) ($_POST['credential'] ?? ''));
+            $removed = $credentialId !== '' && webauthnRemoveCredential((string) $editor['username'], $credentialId);
+            auditLog('Удалён passkey', $removed ? (string) $editor['username'] : 'не найден');
+            loginLog((string) $editor['username'], 'passkey_removed', $removed ? 'Passkey удалён' : 'Passkey не найден', $removed ? 'success' : 'failure');
+            $_SESSION['flash'] = $removed ? 'Passkey удалён.' : 'Passkey не найден.';
+            $_SESSION['flash_kind'] = $removed ? 'success' : 'error';
+            redirectTo('action=account');
+        }
+
+        if ($action === 'webauthn-login-options') {
+            try {
+                $username = trim((string) ($_POST['username'] ?? ''));
+                $candidate = null;
+                foreach (readUsers() as $account) {
+                    if (is_array($account) && isset($account['username']) && hash_equals((string) $account['username'], $username)) {
+                        $candidate = $account;
+                        break;
+                    }
+                }
+                $credentials = $candidate !== null && is_array($candidate['webauthn'] ?? null) ? array_values($candidate['webauthn']) : [];
+                if ($username === '' || $credentials === []) {
+                    throw new RuntimeException('Для этого логина не зарегистрирован ни один passkey.');
+                }
+                sendJson(['ok' => true, 'publicKey' => webauthnLoginOptions($username, $credentials)]);
+            } catch (Throwable $webauthnError) {
+                sendJson(['ok' => false, 'error' => $webauthnError->getMessage()], 400);
+            }
+        }
+
+        if ($action === 'webauthn-login') {
+            $username = '';
+            try {
+                $payload = json_decode((string) ($_POST['payload'] ?? ''), true);
+                if (!is_array($payload)) {
+                    throw new RuntimeException('Некорректные данные passkey.');
+                }
+                $username = trim((string) ($payload['username'] ?? ''));
+                $rateKey = 'webauthn|' . lowerText($username) . '|' . (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+                if (rateLimitBlockedSeconds($rateKey, 20, 900) > 0) {
+                    throw new RuntimeException('Слишком много попыток входа. Повторите через несколько минут.');
+                }
+                $candidate = null;
+                foreach (readUsers() as $account) {
+                    if (is_array($account) && isset($account['username']) && hash_equals((string) $account['username'], $username)) {
+                        $candidate = $account;
+                        break;
+                    }
+                }
+                if ($candidate === null) {
+                    throw new RuntimeException('Не удалось войти по passkey.');
+                }
+                $credentialId = (string) ($payload['id'] ?? '');
+                $credential = webauthnFindCredential($username, $credentialId);
+                if ($credential === null) {
+                    throw new RuntimeException('Passkey не найден в учётной записи.');
+                }
+                $challenge = $_SESSION['webauthn_challenge'] ?? null;
+                if (!is_array($challenge) || ($challenge['type'] ?? '') !== 'authentication'
+                    || (int) ($challenge['expires'] ?? 0) < time()
+                    || !hash_equals((string) ($challenge['username'] ?? ''), $username)) {
+                    throw new RuntimeException('Время входа по passkey истекло. Попробуйте снова.');
+                }
+                unset($_SESSION['webauthn_challenge']);
+                $result = webauthnVerifyAssertion(
+                    $credential,
+                    base64UrlDecode((string) ($payload['clientDataJSON'] ?? '')),
+                    (string) ($payload['authenticatorData'] ?? ''),
+                    (string) ($payload['signature'] ?? ''),
+                    (string) $challenge['value'],
+                    webauthnOrigin(),
+                    webauthnRpId()
+                );
+                rateLimitClear($rateKey);
+                clearLoginFailures($username);
+                webauthnTouchCredential($username, $credentialId, (int) $result['sign_count']);
+                auditLog('Вход по passkey', $username);
+                loginLog($username, 'passkey_login', 'Вход по passkey');
+                finishLogin($candidate, 'passkey');
+            } catch (Throwable $webauthnError) {
+                if ($username !== '') {
+                    rateLimitRegister('webauthn|' . lowerText($username) . '|' . (string) ($_SERVER['REMOTE_ADDR'] ?? ''), 20, 900);
+                    auditLog('Неудачный вход', ($username !== '' ? $username : 'без логина') . ' · passkey');
+                    loginLog($username, 'login_failed', 'Неудачный вход по passkey: ' . $webauthnError->getMessage(), 'failure');
+                }
+                sendJson(['ok' => false, 'error' => $webauthnError->getMessage()], 400);
+            }
         }
 
         if ($action === '2fa') {
@@ -477,17 +616,18 @@ try {
                 rateLimitRegister($rateKey, 10, 900);
                 registerLoginFailure($pendingUser);
                 auditLog('Неудачный вход', ($pendingUser !== '' ? $pendingUser : 'без логина') . ' · неверный код 2FA');
+                loginLog($pendingUser, 'login_failed', 'Неверный код 2FA', 'failure');
                 $_SESSION['flash'] = 'Неверный или устаревший код подтверждения.';
                 $_SESSION['flash_kind'] = 'error';
                 redirectTo('action=2fa');
             }
             rateLimitClear($rateKey);
             unset($_SESSION['pending_2fa']);
-            finishLogin($candidate);
+            finishLogin($candidate, '2fa');
         }
 
         if ($action === 'regenerate-backup-codes') {
-            $editor = requireEditor();
+            $editor = requireAuthenticated();
             $codes = generateBackupCodes(8);
             $hashes = array_map('backupCodeHash', $codes);
             updateUsers(static function (array $users) use ($editor, $hashes): array {
@@ -508,7 +648,7 @@ try {
         }
 
         if ($action === 'revoke-session') {
-            $editor = requireEditor();
+            $editor = requireAuthenticated();
             $sid = trim((string) ($_POST['sid'] ?? ''));
             $revoked = revokeActiveSession((string) $editor['username'], $sid);
             auditLog('Завершён сеанс', $revoked ? 'сеанс отозван' : 'сеанс не найден');
@@ -518,7 +658,7 @@ try {
         }
 
         if ($action === 'enable-2fa') {
-            $editor = requireEditor();
+            $editor = requireAuthenticated();
             $secret = (string) ($_SESSION['totp_setup_secret'] ?? '');
             $code = preg_replace('/\s+/', '', (string) ($_POST['code'] ?? '')) ?? '';
             try {
@@ -542,6 +682,7 @@ try {
                 unset($_SESSION['totp_setup_secret']);
                 $_SESSION['new_backup_codes'] = $backupCodes;
                 auditLog('Включена двухфакторная аутентификация', (string) $editor['username']);
+                loginLog((string) $editor['username'], '2fa_enabled', 'Включена двухфакторная аутентификация');
                 $_SESSION['flash'] = 'Двухфакторная аутентификация включена. Сохраните резервные коды — они показываются один раз.';
                 $_SESSION['flash_kind'] = 'success';
             } catch (RuntimeException $twoFactorError) {
@@ -552,7 +693,7 @@ try {
         }
 
         if ($action === 'disable-2fa') {
-            $editor = requireEditor();
+            $editor = requireAuthenticated();
             $current = (string) ($_POST['current_password'] ?? '');
             $code = preg_replace('/\s+/', '', (string) ($_POST['code'] ?? '')) ?? '';
             try {
@@ -583,6 +724,7 @@ try {
                 });
                 unset($_SESSION['totp_setup_secret']);
                 auditLog('Отключена двухфакторная аутентификация', (string) $editor['username']);
+                loginLog((string) $editor['username'], '2fa_disabled', 'Отключена двухфакторная аутентификация');
                 $_SESSION['flash'] = 'Двухфакторная аутентификация отключена.';
                 $_SESSION['flash_kind'] = 'success';
             } catch (RuntimeException $twoFactorError) {
@@ -593,7 +735,7 @@ try {
         }
 
         if ($action === 'change-password') {
-            $editor = requireEditor();
+            $editor = requireAuthenticated();
             $current = (string) ($_POST['current_password'] ?? '');
             $password = (string) ($_POST['password'] ?? '');
             $confirmation = (string) ($_POST['password_confirmation'] ?? '');
@@ -635,6 +777,12 @@ try {
                 $_SESSION['last_seen'] = time();
                 removeOtherActiveSessions((string) $editor['username']);
                 auditLog('Сменён пароль', (string) $editor['username']);
+                loginLog((string) $editor['username'], 'password_changed', 'Пароль изменён, другие сеансы завершены');
+                dispatchWebhook('user.password_changed', [
+                    'username' => (string) $editor['username'],
+                    'client' => describeUserAgent()['label'],
+                    'ip' => (string) ($_SERVER['REMOTE_ADDR'] ?? ''),
+                ]);
                 $_SESSION['flash'] = 'Пароль изменён. Другие сеансы завершены.';
                 $_SESSION['flash_kind'] = 'success';
             } catch (RuntimeException $passwordError) {
@@ -646,7 +794,7 @@ try {
         }
 
         if ($action === 'logout-all') {
-            $editor = requireEditor();
+            $editor = requireAuthenticated();
             $newVersion = 0;
             try {
                 updateUsers(static function (array $users) use ($editor, &$newVersion): array {
@@ -680,6 +828,7 @@ try {
             $logoutName = (string) ($_SESSION['user']['username'] ?? '');
             if ($logoutName !== '') {
                 auditLog('Выход', $logoutName);
+                loginLog($logoutName, 'logout', 'Выход из учётной записи');
             }
             removeActiveSession();
             $_SESSION = [];
@@ -801,7 +950,7 @@ try {
             $username = trim((string) ($_POST['username'] ?? ''));
             $password = (string) ($_POST['password'] ?? '');
             $confirmation = (string) ($_POST['password_confirmation'] ?? '');
-            $role = ($_POST['role'] ?? 'editor') === 'admin' ? 'admin' : 'editor';
+            $role = normalizeUserRole((string) ($_POST['role'] ?? 'editor'));
             try {
                 if (preg_match('/^[\p{L}\p{N}._-]{3,32}$/u', $username) !== 1) {
                     throw new RuntimeException('Логин должен содержать от 3 до 32 букв, цифр, точек, дефисов или подчёркиваний.');
@@ -841,7 +990,7 @@ try {
         if ($action === 'set-role') {
             $editor = requireAdmin();
             $username = trim((string) ($_POST['username'] ?? ''));
-            $role = ($_POST['role'] ?? 'editor') === 'admin' ? 'admin' : 'editor';
+            $role = normalizeUserRole((string) ($_POST['role'] ?? 'editor'));
             try {
                 updateUsers(static function (array $users) use ($username, $role, $editor): array {
                     $adminCount = 0;
@@ -1133,12 +1282,17 @@ try {
                 if ($retention < 0 || $retention > 3650) {
                     throw new RuntimeException('Срок хранения журнала должен быть от 0 до 3650 дней.');
                 }
+                $trashKeep = (int) ($_POST['trash_keep_days'] ?? 30);
+                if ($trashKeep < 0 || $trashKeep > 3650) {
+                    throw new RuntimeException('Срок хранения корзины должен быть от 0 до 3650 дней.');
+                }
                 updateSettings(static fn(array $settings): array => [
                     'article_width' => $width,
                     'fonts' => $fonts,
                     'default_theme' => $theme,
                     'audit_store_ip' => $storeIp,
                     'audit_retention_days' => $retention,
+                    'trash_keep_days' => $trashKeep,
                 ]);
                 auditLog('Изменено оформление', 'ширина: ' . $width . ', шрифты: ' . count($fonts) . ' групп, тема: ' . $theme . ', срок журнала: ' . $retention . ' дн.');
                 $_SESSION['flash'] = 'Оформление сохранено. Новые ширина и шрифты уже действуют на сайте.';
@@ -1702,6 +1856,38 @@ try {
             redirectTo('action=snippets');
         }
 
+        if ($action === 'rename-tag') {
+            requireEditor();
+            try {
+                $old = trim((string) ($_POST['old'] ?? ''));
+                $new = trim((string) ($_POST['new'] ?? ''));
+                $changed = renameTag($old, $new);
+                auditLog('Переименован тег', '#' . $old . ' → #' . $new . ' · статей: ' . $changed);
+                $_SESSION['flash'] = 'Тег #' . $new . ' сохранён. Затронуто статей: ' . $changed . '.';
+                $_SESSION['flash_kind'] = 'success';
+            } catch (Throwable $tagError) {
+                $_SESSION['flash'] = $tagError->getMessage();
+                $_SESSION['flash_kind'] = 'error';
+            }
+            redirectTo('action=tags');
+        }
+
+        if ($action === 'merge-tag') {
+            requireEditor();
+            try {
+                $source = trim((string) ($_POST['source'] ?? ''));
+                $target = trim((string) ($_POST['target'] ?? ''));
+                $changed = mergeTags($source, $target);
+                auditLog('Объединены теги', '#' . $source . ' → #' . $target . ' · статей: ' . $changed);
+                $_SESSION['flash'] = 'Теги объединены: #' . $source . ' → #' . $target . '. Затронуто статей: ' . $changed . '.';
+                $_SESSION['flash_kind'] = 'success';
+            } catch (Throwable $tagError) {
+                $_SESSION['flash'] = $tagError->getMessage();
+                $_SESSION['flash_kind'] = 'error';
+            }
+            redirectTo('action=tags');
+        }
+
         if ($action === 'bulk-pages') {
             $editor = requireEditor();
             try {
@@ -1768,23 +1954,109 @@ try {
         if ($action === 'import-content') {
             $editor = requireEditor();
             try {
-                $file = $_FILES['archive'] ?? null;
-                if (!is_array($file) || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
-                    throw new RuntimeException('Выберите ZIP-архив справочника.');
+                $uploads = [];
+                if (isset($_FILES['archive']) && is_array($_FILES['archive']) && ($_FILES['archive']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+                    $uploads[] = $_FILES['archive'];
                 }
-                if (!is_uploaded_file((string) $file['tmp_name'])) {
-                    throw new RuntimeException('Не удалось получить загруженный архив.');
+                if (isset($_FILES['files']) && is_array($_FILES['files'])) {
+                    $names = (array) ($_FILES['files']['name'] ?? []);
+                    $tmps = (array) ($_FILES['files']['tmp_name'] ?? []);
+                    $errors = (array) ($_FILES['files']['error'] ?? []);
+                    foreach ($names as $index => $name) {
+                        if ((int) ($errors[$index] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+                            continue;
+                        }
+                        $uploads[] = [
+                            'name' => (string) $name,
+                            'tmp_name' => (string) ($tmps[$index] ?? ''),
+                            'error' => (int) ($errors[$index] ?? UPLOAD_ERR_NO_FILE),
+                        ];
+                    }
                 }
-                $result = importContentArchive((string) $file['tmp_name'], (string) $editor['username']);
-                dispatchWebhook('content.imported', ['articles' => count($result['articles']), 'actor' => (string) $editor['username']]);
-                auditLog('Импортирован справочник', 'статей: ' . count($result['articles']) . ', блоков: ' . $result['snippets']);
-                $_SESSION['flash'] = 'Справочник импортирован. Статей: ' . count($result['articles']) . '.';
+                if ($uploads === []) {
+                    throw new RuntimeException('Выберите ZIP-архив справочника или файлы Markdown.');
+                }
+                $imported = [];
+                $snippets = 0;
+                foreach ($uploads as $file) {
+                    if ((int) ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+                        throw new RuntimeException('Не удалось загрузить файл: ' . (string) ($file['name'] ?? ''));
+                    }
+                    if (!is_uploaded_file((string) $file['tmp_name'])) {
+                        throw new RuntimeException('Не удалось получить загруженный файл.');
+                    }
+                    $originalName = (string) ($file['name'] ?? '');
+                    $extension = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
+                    if (in_array($extension, ['md', 'markdown', 'txt'], true)) {
+                        $result = importMarkdownContent((string) $file['tmp_name'], $originalName, (string) $editor['username']);
+                    } else {
+                        $isContentArchive = false;
+                        $opened = false;
+                        if ($extension === 'zip' && class_exists('ZipArchive')) {
+                            $probe = new ZipArchive();
+                            if ($probe->open((string) $file['tmp_name']) === true) {
+                                $opened = true;
+                                $isContentArchive = $probe->locateName('content/manifest.json') !== false
+                                    || $probe->locateName('content/articles') !== false;
+                                $probe->close();
+                            }
+                        }
+                        $result = $extension === 'zip' && $opened && !$isContentArchive
+                            ? importMarkdownContent((string) $file['tmp_name'], $originalName, (string) $editor['username'])
+                            : importContentArchive((string) $file['tmp_name'], (string) $editor['username']);
+                    }
+                    $imported = array_merge($imported, $result['articles']);
+                    $snippets += (int) ($result['snippets'] ?? 0);
+                }
+                dispatchWebhook('content.imported', ['articles' => count($imported), 'actor' => (string) $editor['username']]);
+                auditLog('Импортирован справочник', 'статей: ' . count($imported) . ', блоков: ' . $snippets);
+                $_SESSION['flash'] = 'Справочник импортирован. Статей: ' . count($imported) . '.';
                 $_SESSION['flash_kind'] = 'success';
             } catch (Throwable $importError) {
                 $_SESSION['flash'] = $importError->getMessage();
                 $_SESSION['flash_kind'] = 'error';
             }
             redirectTo('action=bulk');
+        }
+
+        if ($action === 'send-digest') {
+            requireAdmin();
+            $digest = contentDigest(getPages());
+            dispatchWebhook('content.digest', contentDigestWebhookData($digest));
+            auditLog('Отправлен дайджест проблем', 'битых ссылок: ' . $digest['counts']['broken_internal'] . ', устаревших статей: ' . $digest['counts']['stale']);
+            $_SESSION['flash'] = 'Дайджест отправлен в webhook (событие content.digest).';
+            $_SESSION['flash_kind'] = 'success';
+            redirectTo('action=digest');
+        }
+
+        if ($action === 'process-webhook-queue') {
+            requireAdmin();
+            try {
+                $queueResult = processWebhookQueue(20);
+                $_SESSION['flash'] = 'Очередь webhook обработана: отправлено ' . $queueResult['sent'] . ', ошибок ' . $queueResult['failed']
+                    . ', осталось в очереди ' . $queueResult['pending'] . '.';
+                $_SESSION['flash_kind'] = $queueResult['failed'] > 0 ? 'error' : 'success';
+            } catch (Throwable $queueError) {
+                $_SESSION['flash'] = $queueError->getMessage();
+                $_SESSION['flash_kind'] = 'error';
+            }
+            redirectTo('action=integrations');
+        }
+
+        if ($action === 'verify-backup') {
+            requireAdmin();
+            try {
+                $verification = backupVerifyLatest(BACKUP_DIR);
+                $_SESSION['flash'] = $verification['ok']
+                    ? 'Проверка восстановления пройдена: ' . $verification['name'] . ' · ' . $verification['details']
+                    : 'Проверка восстановления не пройдена: ' . $verification['details'];
+                $_SESSION['flash_kind'] = $verification['ok'] ? 'success' : 'error';
+                auditLog('Проверка восстановления резервной копии', $verification['name'] . ' · ' . ($verification['ok'] ? 'успешно' : 'ошибка'));
+            } catch (Throwable $verifyError) {
+                $_SESSION['flash'] = $verifyError->getMessage();
+                $_SESSION['flash_kind'] = 'error';
+            }
+            redirectTo('action=status');
         }
 
         if ($action === 'save-webhook') {
@@ -2159,6 +2431,8 @@ try {
             $meta['mark_reviewed'] = $fields['mark_reviewed'] === '1' ? 1 : 0;
             $meta['type'] = normalizePageType((string) ($fields['type'] ?? 'article'));
             $meta['tags'] = normalizeTagList((string) ($fields['tags'] ?? ''));
+            $meta['publish_at'] = $fields['publish_at'];
+            $meta['expire_at'] = $fields['expire_at'];
             $title = $fields['title'] !== '' ? $fields['title'] : $currentTitle;
             $pages = getPages();
             $content = editorForm(
@@ -2289,6 +2563,8 @@ try {
                     'width' => $width,
                     'type' => normalizePageType((string) ($fields['type'] ?? 'article')),
                     'tags' => normalizeTagList((string) ($fields['tags'] ?? '')),
+                    'publish_at' => $fields['publish_at'],
+                    'expire_at' => $fields['expire_at'],
                     'updated_at' => time(),
                     'updated_by' => (string) $editor['username'],
                 ];
@@ -2370,6 +2646,8 @@ try {
                 $formMeta['mark_reviewed'] = $markReviewed ? 1 : 0;
                 $formMeta['type'] = normalizePageType((string) ($fields['type'] ?? 'article'));
                 $formMeta['tags'] = normalizeTagList((string) ($fields['tags'] ?? ''));
+                $formMeta['publish_at'] = $fields['publish_at'];
+                $formMeta['expire_at'] = $fields['expire_at'];
                 $pages = getPages();
                 renderPageShell(
                     $pageTitle,
@@ -2442,10 +2720,13 @@ try {
         }
         $form .= '<form method="post" action="?action=login" class="stack-form">'
             . csrfField()
-            . '<label>Логин<input name="username" required autocomplete="username"></label>'
+            . '<label>Логин<input id="login-username" name="username" required autocomplete="username"></label>'
             . '<label>Пароль<input type="password" name="password" required autocomplete="current-password"></label>'
             . '<button class="primary-button" type="submit">Войти <span aria-hidden="true">→</span></button>'
-            . '</form>';
+            . '</form>'
+            . '<form class="stack-form" data-passkey-login-form>' . csrfField()
+            . '<p class="field-help" data-passkey-login-status role="status" aria-live="polite"></p>'
+            . '<button class="secondary-button" type="button" data-passkey-login>Войти по passkey</button></form>';
         if (oidcConfig() !== null) {
             $form .= '<p><a class="secondary-button" href="?action=oidc-start">Войти через OIDC</a></p>';
         }
@@ -2469,6 +2750,11 @@ try {
         exit;
     }
 
+    if ($action === 'tags') {
+        renderTagsPage(getPages(), $flash, $flashKind);
+        exit;
+    }
+
     if ($action === 'snippets') {
         renderSnippetsPage(getPages(), $flash, $flashKind);
         exit;
@@ -2489,8 +2775,18 @@ try {
         exit;
     }
 
+    if ($action === 'digest') {
+        renderDigestPage(getPages(), $flash, $flashKind);
+        exit;
+    }
+
+    if ($action === 'login-log') {
+        renderLoginLogPage(getPages(), $flash, $flashKind);
+        exit;
+    }
+
     if ($action === 'search') {
-        renderSearchPage(getPages(), $flash, $flashKind);
+        renderSearchPage(getVisiblePages(currentUser()), $flash, $flashKind);
         exit;
     }
 
@@ -2499,7 +2795,7 @@ try {
         $category = isset($_GET['category']) && is_string($_GET['category']) ? trim($_GET['category']) : '';
         $type = isset($_GET['type']) && is_string($_GET['type']) && trim($_GET['type']) !== '' ? normalizePageType($_GET['type']) : '';
         $tag = isset($_GET['tag']) && is_string($_GET['tag']) ? trim($_GET['tag']) : '';
-        $items = searchQuery($query, ['category' => $category, 'type' => $type, 'tag' => $tag]);
+        $items = searchQuery($query, ['category' => $category, 'type' => $type, 'tag' => $tag, 'include_hidden' => currentUser() !== null]);
         sendJson([
             'query' => $query,
             'count' => count($items),
@@ -2508,7 +2804,7 @@ try {
     }
 
     if ($action === 'rss') {
-        $pages = getPages();
+        $pages = getVisiblePages(null);
         usort($pages, static fn(array $a, array $b): int => (int) $b['updated_at'] <=> (int) $a['updated_at']);
         $base = requestBaseUrl();
         header('Content-Type: application/rss+xml; charset=utf-8');
@@ -2596,7 +2892,7 @@ try {
                 throw new RuntimeException('Не удалось создать учётную запись.');
             }
             auditLog('Вход через OIDC', (string) $candidate['username']);
-            finishLogin($candidate);
+            finishLogin($candidate, 'oidc');
         } catch (Throwable $oidcError) {
             $_SESSION['flash'] = $oidcError->getMessage();
             $_SESSION['flash_kind'] = 'error';
@@ -2656,7 +2952,7 @@ try {
     }
 
     if ($action === 'export-audit-csv') {
-        requireAdmin();
+        requireAdminRead();
         $query = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
         $auditFilters = [
             'actor' => isset($_GET['actor']) && is_string($_GET['actor']) ? trim($_GET['actor']) : '',
@@ -2679,7 +2975,7 @@ try {
     }
 
     if ($action === 'export-reading-csv') {
-        requireAdmin();
+        requireAdminRead();
         $views = readPageViews();
         $rows = [];
         foreach (getPages() as $page) {
@@ -2699,7 +2995,7 @@ try {
     }
 
     if ($action === 'export-feedback-csv') {
-        requireAdmin();
+        requireAdminRead();
         $titles = [];
         foreach (getPages() as $page) {
             $titles[(string) $page['slug']] = (string) $page['title'];
@@ -2744,6 +3040,52 @@ try {
     if ($action === 'search-insights') {
         renderSearchInsights(getPages());
         exit;
+    }
+
+    if ($action === 'export-webhook-log') {
+        requireAdminRead();
+        $format = isset($_GET['format']) && is_string($_GET['format']) ? $_GET['format'] : 'csv';
+        if ($format === 'jsonl') {
+            $contents = is_file(WEBHOOK_LOG_FILE) ? (string) file_get_contents(WEBHOOK_LOG_FILE) : '';
+            header('Content-Type: application/x-ndjson; charset=utf-8');
+            header('Content-Disposition: attachment; filename="help-webhook-log-' . date('Y-m-d-His') . '.jsonl"');
+            header('Content-Length: ' . (string) strlen($contents));
+            header('Cache-Control: no-store');
+            echo $contents;
+            exit;
+        }
+        $rows = [];
+        foreach (readJsonLines(WEBHOOK_LOG_FILE) as $entry) {
+            $rows[] = [
+                (string) ($entry['at'] ?? ''),
+                (string) ($entry['event'] ?? ''),
+                (int) ($entry['status'] ?? 0),
+                !empty($entry['ok']) ? '1' : '0',
+                (string) ($entry['error'] ?? ''),
+                (int) ($entry['attempt'] ?? 1),
+            ];
+        }
+        auditLog('Экспортирован журнал webhook', 'CSV, записей: ' . count($rows));
+        sendCsvDownload('help-webhook-log-' . date('Y-m-d-His') . '.csv', ['at', 'event', 'status', 'ok', 'error', 'attempt'], $rows);
+    }
+
+    if ($action === 'export-login-log-csv') {
+        requireAdminRead();
+        $query = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
+        $rows = [];
+        foreach (loginLogEntries(0, $query) as $entry) {
+            $rows[] = [
+                (string) ($entry['at'] ?? ''),
+                (string) ($entry['username'] ?? ''),
+                (string) ($entry['event'] ?? ''),
+                (string) ($entry['status'] ?? ''),
+                (string) ($entry['details'] ?? ''),
+                (string) ($entry['ua'] ?? ''),
+                (string) ($entry['ip'] ?? ''),
+            ];
+        }
+        auditLog('Экспортирован журнал входов', 'CSV, записей: ' . count($rows));
+        sendCsvDownload('help-login-log-' . date('Y-m-d-His') . '.csv', ['at', 'username', 'event', 'status', 'details', 'client', 'ip'], $rows);
     }
 
     if ($action === 'export-content') {
@@ -2918,7 +3260,7 @@ try {
         exit;
     }
 
-    $pages = getPages();
+    $pages = getVisiblePages(currentUser());
     $requestedPage = isset($_GET['page']) && is_string($_GET['page']) ? trim($_GET['page']) : '';
     if ($requestedPage !== '' && validSlug($requestedPage) && !is_file(pagePath($requestedPage))) {
         $redirectedSlug = resolveRedirect($requestedPage);
@@ -2938,6 +3280,14 @@ try {
     if (!validSlug($slug) || !is_file(pagePath($slug))) {
         http_response_code(404);
         $content .= '<section class="not-found"><p class="overline">404 · СТРАНИЦА НЕ НАЙДЕНА</p><h1>Такой инструкции пока нет</h1><p>Проверьте адрес или выберите статью из справочника.</p><a class="secondary-button" href="./">К главной</a></section>';
+        renderPageShell('Страница не найдена', $pages, currentUser(), $content);
+        exit;
+    }
+    $visibilityMeta = pageMetaFor($slug);
+    $publicationState = pagePublicationState($visibilityMeta);
+    if ($publicationState !== 'published' && currentUser() === null) {
+        http_response_code(404);
+        $content .= '<section class="not-found"><p class="overline">404 · СТРАНИЦА НЕ НАЙДЕНА</p><h1>Такой инструкции пока нет</h1><p>Статья ещё не опубликована или уже снята с публикации.</p><a class="secondary-button" href="./">К главной</a></section>';
         renderPageShell('Страница не найдена', $pages, currentUser(), $content);
         exit;
     }
@@ -2968,6 +3318,7 @@ try {
         }
     }
     $freshness = freshnessBadge($meta);
+    $publicationBadge = pagePublicationBadge($meta);
     $viewKey = 'page-view:' . $slug;
     if (time() - (int) ($_SESSION[$viewKey] ?? 0) > 1800) {
         recordPageView($slug);
@@ -3037,7 +3388,7 @@ try {
         . '<button class="tool-button" type="button" data-copy-link>Скопировать ссылку</button>'
         . '<button class="tool-button" type="button" data-width-toggle aria-pressed="false">Комфортная ширина</button>'
         . '<button class="tool-button" type="button" data-print-page>Печать</button>'
-        . ($user !== null ? '<a class="edit-link" href="?action=edit&amp;page=' . rawurlencode($slug) . '">Редактировать <span aria-hidden="true">↗</span></a>' : '')
+        . ($user !== null && ($user['role'] ?? 'editor') !== 'observer' ? '<a class="edit-link" href="?action=edit&amp;page=' . rawurlencode($slug) . '">Редактировать <span aria-hidden="true">↗</span></a>' : '')
         . '</div></div>'
         . '<div class="article-layout ' . $articleLayoutClass . ' width-' . h($articleWidth) . '"><article class="article">'
         . '<header class="article-header"><nav class="breadcrumb" aria-label="Хлебные крошки"><a href="./">Главная</a><span aria-hidden="true">/</span> '
@@ -3045,6 +3396,7 @@ try {
         . '<span aria-current="page">' . h($title) . '</span></nav>'
         . '<h1>' . h($title) . '</h1><p class="article-meta">' . $metaLine . '</p>' . $tagsHtml
         . ($freshness !== '' ? '<p class="article-freshness">' . $freshness . '</p>' : '')
+        . ($publicationBadge !== '' ? '<p class="article-freshness">' . $publicationBadge . '</p>' : '')
         . '</header>'
         . '<div class="article-body">' . $articleHtml . '</div>'
         . '<div class="article-end"><span class="end-mark" aria-hidden="true">✓</span><p>Это всё по этой теме</p></div>'

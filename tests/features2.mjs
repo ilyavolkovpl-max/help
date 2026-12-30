@@ -613,6 +613,233 @@ try {
   // ---- Admin screens for new sections -------------------------------------
   r = await admin.get('?action=admin');
   check(r.text.includes('?action=trash') && r.text.includes('?action=snippets') && r.text.includes('?action=bulk') && r.text.includes('?action=reports') && r.text.includes('?action=integrations'), 'admin dashboard links to new sections');
+  check(r.text.includes('?action=tags') && r.text.includes('?action=digest') && r.text.includes('?action=login-log'), 'admin dashboard links to tags, digest and login log');
+
+  // ---- Passkeys UI and CSP ------------------------------------------------
+  r = await anon.get('?action=login');
+  check(r.text.includes('data-passkey-login') && r.text.includes('assets/webauthn.js'), 'login page offers passkey login and loads the script');
+  const cspHeader = r.headers.get('content-security-policy') || '';
+  check(/style-src 'self'/.test(cspHeader) && !/unsafe-inline/.test(cspHeader), 'CSP forbids inline styles');
+  r = await admin.get('?action=account');
+  check(r.status === 200 && r.text.includes('data-passkey-register') && r.text.includes('Passkeys (WebAuthn)'), 'account page exposes passkey registration');
+
+  // ---- Observer role (read-only admin) ------------------------------------
+  r = await admin.get('?action=editors');
+  r = await admin.post('?action=add-editor', {
+    csrf: csrfFrom(r.text),
+    username: 'nablyudatel',
+    password: 'ObserverPassword123!',
+    password_confirmation: 'ObserverPassword123!',
+    role: 'observer',
+  });
+  check(r.status === 303, 'observer account creation redirects');
+  const createdUsers = JSON.parse(fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8')).users;
+  check(createdUsers.find((user) => user.username === 'nablyudatel')?.role === 'observer', 'new account is stored with observer role');
+
+  const observer = new Client(base, { name: 'observer' });
+  r = await observer.get('?action=login');
+  r = await observer.post('?action=login', {
+    ...parseForm(r.text, '?action=login'),
+    username: 'nablyudatel',
+    password: 'ObserverPassword123!',
+  });
+  check(r.status === 303 && !r.location.includes('action=2fa'), 'observer logs in without 2FA');
+  r = await observer.get('?action=admin');
+  check(r.status === 200 && !r.text.includes('?action=editors') && !r.text.includes('?action=bulk') && !r.text.includes('?action=trash'), 'observer dashboard hides write sections');
+  check(!r.text.includes('?action=new') && r.text.includes('?action=reports') && r.text.includes('?action=digest') && r.text.includes('?action=login-log'), 'observer keeps read-only links and has no new-article button');
+  r = await observer.get('?action=reports');
+  check(r.status === 200 && r.text.includes('report-table'), 'observer can open reports');
+  r = await observer.get('?action=status');
+  check(r.status === 200 && r.text.includes('WCAG') && r.text.includes('Цепочка подписей журнала действий'), 'status exposes contrast and audit chain checks');
+  r = await observer.get('?action=digest');
+  check(r.status === 200 && !r.text.includes('?action=send-digest'), 'observer sees digest without send controls');
+  r = await observer.get('?action=integrations');
+  check(r.status === 200 && !r.text.includes('?action=save-webhook') && r.text.includes('?action=export-webhook-log'), 'observer sees integrations read-only with export');
+  r = await observer.get('?action=link-check');
+  check(r.status === 200 && !r.text.includes('href="?action=edit') && !r.text.includes('?action=check-external-links'), 'observer link-check page has no edit actions');
+  r = await observer.get('?action=bulk');
+  check(r.status === 403, 'observer cannot open bulk operations');
+  r = await observer.get('?action=new');
+  check(r.status === 403, 'observer cannot open the article editor');
+  r = await observer.get('?page=dostup-k-pochte');
+  check(r.status === 200 && !r.text.includes('?action=edit&amp;page=dostup-k-pochte'), 'observer does not see edit links on articles');
+  r = await observer.get('?action=account');
+  check(r.status === 200 && r.text.includes('Passkeys (WebAuthn)') && r.text.includes('Выйти'), 'observer can manage own account');
+  r = await observer.post('?action=save', {
+    csrf: csrfFrom(r.text),
+    is_new: '1',
+    slug: 'observer-attempt',
+    title: 'Попытка',
+    content: '# Попытка\n\nТекст.',
+  });
+  check(r.status === 403, 'observer write request is forbidden');
+  check(!fs.existsSync(path.join(dataDir, 'articles', 'observer-attempt')), 'observer write request changes nothing');
+
+  // ---- Login log ----------------------------------------------------------
+  const loginLogPath = path.join(dataDir, 'login-log.jsonl');
+  check(fs.existsSync(loginLogPath) && fs.readFileSync(loginLogPath, 'utf8').includes('nablyudatel'), 'login log records successful logins');
+  r = await admin.get('?action=login-log');
+  check(r.status === 200 && r.text.includes('nablyudatel') && r.text.includes('Неудачная попытка входа'), 'login log page lists logins and failures');
+  r = await admin.get('?action=export-login-log-csv');
+  check(r.status === 200 && r.text.includes('nablyudatel'), 'login log CSV export contains events');
+
+  // ---- Scheduled and expired publication ----------------------------------
+  r = await admin.get('?action=new');
+  const scheduleForm = parseForm(r.text, '?action=save');
+  r = await admin.post('?action=save', {
+    ...scheduleForm,
+    is_new: '1',
+    slug: 'plan-statya',
+    title: 'Запланированная статья',
+    content: '# Запланированная статья\n\nТекст будущей публикации.\n',
+    publish_at: '2099-01-01T00:00',
+    expire_at: '',
+  });
+  check(r.status === 303, 'scheduled article saves');
+  r = await anon.get('?page=plan-statya');
+  check(r.status === 404, 'scheduled article is hidden from anonymous readers');
+  r = await admin.get('?page=plan-statya');
+  check(r.status === 200 && r.text.includes('data-publication-state="scheduled"'), 'editor sees scheduled article with badge');
+  r = await admin.get('?action=new');
+  const expireForm = parseForm(r.text, '?action=save');
+  r = await admin.post('?action=save', {
+    ...expireForm,
+    is_new: '1',
+    slug: 'ispechennaya-statya',
+    title: 'Истёкшая статья',
+    content: '# Истёкшая статья\n\nТекст снятой публикации.\n',
+    publish_at: '',
+    expire_at: '2020-01-01T00:00',
+  });
+  check(r.status === 303, 'expired article saves');
+  r = await anon.get('?page=ispechennaya-statya');
+  check(r.status === 404, 'expired article is hidden from anonymous readers');
+  r = await admin.get('?page=ispechennaya-statya');
+  check(r.status === 200 && r.text.includes('data-publication-state="expired"'), 'editor sees expired article with badge');
+  r = await anon.get('?action=rss');
+  check(!r.text.includes('plan-statya') && !r.text.includes('ispechennaya-statya'), 'RSS hides scheduled and expired articles');
+
+  // ---- Tags: rename and merge ---------------------------------------------
+  r = await admin.get('?action=tags');
+  check(r.status === 200 && r.text.includes('?action=rename-tag') && r.text.includes('?action=merge-tag'), 'tags page exposes rename and merge forms');
+  r = await admin.post('?action=rename-tag', { csrf: csrfFrom(r.text), old: 'пароль', new: 'пароль-доступа' });
+  check(r.status === 303, 'tag rename redirects');
+  let metaAfterTags = JSON.parse(fs.readFileSync(path.join(dataDir, 'page-meta.json'), 'utf8')).pages;
+  check(metaAfterTags['vosstanovlenie-parolya'].tags.includes('пароль-доступа') && !metaAfterTags['vosstanovlenie-parolya'].tags.includes('пароль'), 'tag rename updates article metadata');
+  r = await admin.get('?action=tags');
+  r = await admin.post('?action=merge-tag', { csrf: csrfFrom(r.text), source: 'пароль-доступа', target: 'доступ' });
+  check(r.status === 303, 'tag merge redirects');
+  metaAfterTags = JSON.parse(fs.readFileSync(path.join(dataDir, 'page-meta.json'), 'utf8')).pages;
+  check(metaAfterTags['vosstanovlenie-parolya'].tags.includes('доступ') && !metaAfterTags['vosstanovlenie-parolya'].tags.includes('пароль-доступа'), 'tag merge replaces source tag');
+  r = await admin.post('?action=merge-tag', { csrf: csrfFrom((await admin.get('?action=tags')).text), source: 'доступ', target: 'доступ' });
+  check(r.status === 303, 'merging a tag with itself redirects with an error');
+
+  // ---- Bulk Markdown import -----------------------------------------------
+  r = await admin.get('?action=bulk');
+  check(r.text.includes('name="files[]"') && r.text.includes('multiple'), 'bulk page accepts multiple Markdown or ZIP files');
+  const mdForm = new FormData();
+  mdForm.append('csrf', csrfFrom(r.text));
+  mdForm.append('files[]', new Blob([
+    '---\ntitle: Импорт из Markdown\nslug: import-md\ncategory: Сервисы\ntype: faq\ntags: импорт, markdown\n---\n\n## Раздел\n\nТекст из файла.\n',
+  ], { type: 'text/markdown' }), 'import-md.md');
+  mdForm.append('files[]', new Blob([
+    '---\ntitle: Второй файл\nslug: import-md-vtoroy\npublish_at: 2099-01-01T00:00\n---\n\nСкрытая запланированная.\n',
+  ], { type: 'text/markdown' }), 'vtoroy.md');
+  r = await admin.request('?action=import-content', { method: 'POST', body: mdForm });
+  check(r.status === 303, 'markdown import redirects');
+  r = await anon.get('?page=import-md');
+  check(r.status === 200 && r.text.includes('Текст из файла'), 'imported Markdown article is published');
+  const importedMeta = JSON.parse(fs.readFileSync(path.join(dataDir, 'page-meta.json'), 'utf8')).pages['import-md'];
+  check(importedMeta?.type === 'faq' && importedMeta?.category === 'Сервисы' && importedMeta?.tags.includes('импорт') && importedMeta?.tags.includes('markdown'), 'Markdown front matter fills article metadata');
+  r = await anon.get('?page=import-md-vtoroy');
+  check(r.status === 404, 'front matter publish_at hides imported article until the date');
+
+  // ---- Webhook retry queue, digest and log export --------------------------
+  r = await admin.get('?action=digest');
+  check(r.status === 200 && r.text.includes('?action=send-digest'), 'digest page exposes send action');
+  r = await admin.post('?action=send-digest', { csrf: csrfFrom(r.text) });
+  check(r.status === 303, 'digest webhook send redirects');
+  check(receivedHooks.some((item) => {
+    try {
+      return JSON.parse(item.body).event === 'content.digest';
+    } catch {
+      return false;
+    }
+  }), 'digest webhook delivers content.digest event');
+
+  r = await admin.get('?action=integrations');
+  r = await admin.post('?action=save-webhook', {
+    csrf: csrfFrom(r.text),
+    webhook_url: 'http://127.0.0.1:1/fail',
+    webhook_secret: 'hook-secret',
+  });
+  check(r.status === 303, 'unreachable webhook URL saves');
+  r = await admin.get('?action=digest');
+  r = await admin.post('?action=send-digest', { csrf: csrfFrom(r.text) });
+  const queuePath = path.join(dataDir, 'webhook-queue.json');
+  check(r.status === 303 && fs.existsSync(queuePath), 'failed webhook delivery is queued');
+  const queued = JSON.parse(fs.readFileSync(queuePath, 'utf8')).queue;
+  check(queued.length >= 1 && queued[queued.length - 1].event === 'content.digest' && queued[queued.length - 1].attempts === 1, 'queue stores event and attempt counter');
+  r = await admin.get('?action=integrations');
+  check(r.text.includes('?action=process-webhook-queue') && r.text.includes('?action=export-webhook-log'), 'integrations page exposes queue processing and log export');
+  r = await admin.get('?action=export-webhook-log');
+  check(r.status === 200 && /content\.digest/.test(r.text) && /text\/csv|csv/i.test((r.headers.get('content-disposition') || '') + (r.headers.get('content-type') || '')), 'webhook log CSV export works');
+  r = await admin.get('?action=export-webhook-log&format=jsonl');
+  check(r.status === 200 && r.text.includes('"event":"content.digest"'), 'webhook log JSONL export works');
+  r = await admin.post('?action=save-webhook', {
+    csrf: csrfFrom((await admin.get('?action=integrations')).text),
+    webhook_url: `http://127.0.0.1:${hookPort}/hook`,
+    webhook_secret: 'hook-secret',
+  });
+  check(r.status === 303, 'working webhook URL saved again');
+  const queuedNow = JSON.parse(fs.readFileSync(queuePath, 'utf8')).queue;
+  queuedNow.forEach((item) => { item.next_at = 0; });
+  fs.writeFileSync(queuePath, JSON.stringify({ queue: queuedNow }, null, 2));
+  r = await admin.post('?action=process-webhook-queue', { csrf: csrfFrom((await admin.get('?action=integrations')).text) });
+  check(r.status === 303, 'queue processing redirects');
+  const queueAfter = fs.existsSync(queuePath) ? JSON.parse(fs.readFileSync(queuePath, 'utf8')).queue : [];
+  check(queueAfter.length === 0 && receivedHooks.some((item) => {
+    try {
+      return JSON.parse(item.body).event === 'content.digest' && item.url === '/hook';
+    } catch {
+      return false;
+    }
+  }), 'queued webhook is retried and removed after success');
+
+  // ---- Trash auto-cleanup --------------------------------------------------
+  await createArticle(admin, {
+    slug: 'dlya-avtoclean',
+    title: 'Для автоочистки',
+    content: '# Для автоочистки\n\nТекст.\n',
+  });
+  r = await admin.get('?page=dlya-avtoclean');
+  await admin.post('?action=delete-page', { csrf: csrfFrom(r.text), origin_slug: 'dlya-avtoclean' });
+  let cleanTrashId = '';
+  for (const dir of fs.readdirSync(path.join(dataDir, 'trash'))) {
+    const itemFile = path.join(dataDir, 'trash', dir, 'item.json');
+    if (!fs.existsSync(itemFile)) continue;
+    const item = JSON.parse(fs.readFileSync(itemFile, 'utf8'));
+    if (item.slug === 'dlya-avtoclean') {
+      item.deleted_at = Math.floor(Date.now() / 1000) - 30 * 86400;
+      fs.writeFileSync(itemFile, JSON.stringify(item, null, 2));
+      cleanTrashId = dir;
+    }
+  }
+  check(Boolean(cleanTrashId), 'trash item for cleanup test exists');
+  const settingsPathForCleanup = path.join(dataDir, 'settings.json');
+  const settingsBeforeCleanup = JSON.parse(fs.readFileSync(settingsPathForCleanup, 'utf8'));
+  settingsBeforeCleanup.trash_keep_days = 7;
+  fs.writeFileSync(settingsPathForCleanup, JSON.stringify(settingsBeforeCleanup, null, 2));
+  fs.rmSync(path.join(dataDir, 'trash-cleanup.json'), { force: true });
+  await anon.get('');
+  check(Boolean(cleanTrashId) && !fs.existsSync(path.join(dataDir, 'trash', cleanTrashId)), 'old trash item is removed automatically');
+  settingsBeforeCleanup.trash_keep_days = 30;
+  fs.writeFileSync(settingsPathForCleanup, JSON.stringify(settingsBeforeCleanup, null, 2));
+
+  // ---- Backup verification and key rotation (status page + CLI surface) ----
+  r = await admin.get('?action=status');
+  check(r.status === 200 && r.text.includes('tools/backup-verify.php'), 'status page mentions scheduled backup verification');
+  check(r.text.includes('Цепочка подписей журнала действий'), 'status page reports audit integrity');
 
   const phpLog = path.join(workdir, 'php-error.log');
   const phpErrors = fs.existsSync(phpLog) ? fs.readFileSync(phpLog, 'utf8').trim() : '';

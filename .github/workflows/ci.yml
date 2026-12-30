@@ -27,6 +27,7 @@ jobs:
         run: |
           node --check public/assets/app.js
           node --check public/assets/theme.js
+          node --check public/assets/webauthn.js
 
       - name: Unit tests
         run: node --test tests/unit.test.mjs

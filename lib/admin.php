@@ -20,8 +20,8 @@ function renderEditorManagement(array $users, array $editor, string $flash = '',
             continue;
         }
         $username = $candidate['username'];
-        $role = (string) ($candidate['role'] ?? 'editor');
-        $roleLabel = $role === 'admin' ? 'Администратор' : 'Редактор';
+        $role = normalizeUserRole((string) ($candidate['role'] ?? 'editor'));
+        $roleLabel = userRoleLabel($role);
         $isCurrent = hash_equals((string) $editor['username'], $username);
         if (!$isCurrent) {
             $otherEditors++;
@@ -36,10 +36,15 @@ function renderEditorManagement(array $users, array $editor, string $flash = '',
         if ($isCurrent) {
             $accounts .= '<span class="editor-current">Вы</span>';
         } else {
-            $roleAction = $role === 'admin' && $adminCount <= 1 ? '' : '<form method="post" action="?action=set-role">'
+            $roleOptions = '';
+            foreach (['editor' => 'Редактор', 'observer' => 'Наблюдатель', 'admin' => 'Администратор'] as $value => $label) {
+                $roleOptions .= '<option value="' . h($value) . '"' . ($role === $value ? ' selected' : '') . '>' . h($label) . '</option>';
+            }
+            $roleAction = '<form method="post" action="?action=set-role" class="inline-form">'
                 . csrfField() . '<input type="hidden" name="username" value="' . h($username) . '">'
-                . '<input type="hidden" name="role" value="' . ($role === 'admin' ? 'editor' : 'admin') . '">'
-                . '<button class="tool-button" type="submit">' . ($role === 'admin' ? 'Сделать редактором' : 'Сделать администратором') . '</button></form>';
+                . '<label class="sr-only" for="role-' . h(md5($username)) . '">Роль ' . h($username) . '</label>'
+                . '<select id="role-' . h(md5($username)) . '" name="role">' . $roleOptions . '</select>'
+                . '<button class="tool-button" type="submit">Сменить роль</button></form>';
             $accounts .= $roleAction
                 . '<form method="post" action="?action=delete-editor" data-confirm="Удалить редактора ' . h($username) . '?">'
                 . csrfField() . '<input type="hidden" name="username" value="' . h($username) . '">'
@@ -58,7 +63,7 @@ function renderEditorManagement(array $users, array $editor, string $flash = '',
         . '<label>Логин<input name="username" required minlength="3" maxlength="32" autocomplete="off"></label>'
         . '<label>Пароль<input type="password" name="password" required minlength="12" autocomplete="new-password"></label>'
         . '<label>Повторите пароль<input type="password" name="password_confirmation" required minlength="12" autocomplete="new-password"></label>'
-        . '<label>Роль<select name="role"><option value="editor">Редактор — создаёт и правит статьи</option><option value="admin">Администратор — управляет доступом и настройками</option></select></label>'
+        . '<label>Роль<select name="role"><option value="editor">Редактор — создаёт и правит статьи</option><option value="observer">Наблюдатель — только читает админку</option><option value="admin">Администратор — управляет доступом и настройками</option></select></label>'
         . '<button class="primary-button" type="submit">Добавить редактора <span aria-hidden="true">→</span></button>'
         . '</form><p class="fine-print">Пароль хранится только в виде криптографического хеша.</p></div>'
         . '</section>';
@@ -184,7 +189,9 @@ function renderAppearanceSettings(array $settings, array $pages, string $flash =
         . '<label class="checkbox-label"><input type="checkbox" name="audit_store_ip" value="1"' . (!empty($settings['audit_store_ip']) ? ' checked' : '') . '> Хранить IP-адрес в журнале действий</label>'
         . '<p class="field-help">По умолчанию IP-адреса не записываются. Журналы действий и поиска ротируются (до трёх файлов по 5 МБ).</p>'
         . '<label>Срок хранения записей журнала, дней<input type="number" name="audit_retention_days" min="0" max="3650" value="' . (int) ($settings['audit_retention_days'] ?? 180) . '"></label>'
-        . '<p class="field-help">0 — не удалять по возрасту. Старые записи удаляются при следующей записи в журнал.</p></div>'
+        . '<p class="field-help">0 — не удалять по возрасту. Старые записи удаляются при следующей записи в журнал.</p>'
+        . '<label>Автоочистка корзины через, дней<input type="number" name="trash_keep_days" min="0" max="3650" value="' . (int) ($settings['trash_keep_days'] ?? 30) . '"></label>'
+        . '<p class="field-help">0 — хранить корзину бессрочно. Статьи, удалённые раньше указанного срока, удаляются навсегда при следующей проверке.</p></div>'
         . '<div class="editor-actions"><button class="primary-button" type="submit">Сохранить оформление <span aria-hidden="true">→</span></button></div>'
         . '</section></form>';
     renderPageShell('Оформление', $pages, currentUser(), $content);
@@ -418,7 +425,8 @@ function renderDraftsPage(array $pages, string $flash = '', string $flashKind = 
 
 function renderAdminDashboard(array $pages): void
 {
-    $user = requireAdmin();
+    $user = requireAdminRead();
+    $readOnly = ($user['role'] ?? '') === 'observer';
     $feedback = feedbackEntries(1000);
     $feedbackCount = count($feedback);
     $negative = 0;
@@ -520,19 +528,26 @@ function renderAdminDashboard(array $pages): void
         . '<a class="admin-card" href="?action=link-check"><span class="admin-card-value">' . count(brokenInternalLinks($pages)) . '</span><strong>Битые ссылки</strong><span>Статьи с несуществующими переходами</span></a>'
         . '<a class="admin-card" href="?action=reading"><span class="admin-card-value">' . array_sum(array_map(static fn(array $entry): int => (int) ($entry['views'] ?? 0), readPageViews())) . '</span><strong>Статистика чтения</strong><span>Популярные и забытые статьи</span></a>'
         . '<a class="admin-card" href="?action=audit"><span class="admin-card-value">' . auditCount() . '</span><strong>Журнал действий</strong><span>Последние изменения в справочнике</span></a>'
-        . '<a class="admin-card" href="?action=status"><span class="admin-card-value">' . count($pages) . '</span><strong>Состояние системы</strong><span>Права, лимиты и резервная копия</span></a>'
-        . '<a class="admin-card" href="?action=editors"><span class="admin-card-value">' . count(readUsers()) . '</span><strong>Редакторы</strong><span>Учётные записи и роли</span></a>'
-        . '<a class="admin-card" href="?action=links"><span class="admin-card-value">' . count(readSiteLinks()) . '</span><strong>Ссылки и главная</strong><span>Верхняя панель и статья по умолчанию</span></a>'
-        . '<a class="admin-card" href="?action=sections"><span class="admin-card-value">' . count(pageCategories($pages)) . '</span><strong>Разделы</strong><span>Порядок и переименование разделов</span></a>'
-        . '<a class="admin-card" href="?action=appearance"><span class="admin-card-value">' . h(explode(' — ', (string) (articleWidthChoices()[readSettings()['article_width']] ?? ''))[0]) . '</span><strong>Оформление</strong><span>Ширина статей и шрифты</span></a>'
-        . '<a class="admin-card" href="?action=icons"><span class="admin-card-value">' . count(readIconSets()) . '</span><strong>Наборы значков</strong><span>Маленькие изображения для статей</span></a>'
-        . '<a class="admin-card" href="?action=import"><span class="admin-card-value">URL</span><strong>Импорт страницы</strong><span>Создать статью из страницы сайта</span></a>'
-        . '<a class="admin-card" href="?action=search"><span class="admin-card-value">⌕</span><strong>Поиск по справочнику</strong><span>Фильтры по разделам, типам и тегам</span></a>'
-        . '<a class="admin-card" href="?action=bulk"><span class="admin-card-value">' . count($pages) . '</span><strong>Массовые операции</strong><span>Раздел, тип, теги, корзина, экспорт и импорт</span></a>'
-        . '<a class="admin-card" href="?action=trash"><span class="admin-card-value">' . count(trashEntries()) . '</span><strong>Корзина</strong><span>Восстановление удалённых статей</span></a>'
-        . '<a class="admin-card" href="?action=snippets"><span class="admin-card-value">' . count(readSnippets()) . '</span><strong>Общие блоки</strong><span>Тексты для вставки в статьи</span></a>'
-        . '<a class="admin-card" href="?action=reports"><span class="admin-card-value">SVG</span><strong>Отчёты за период</strong><span>Действия, отзывы и графики</span></a>'
+        . '<a class="admin-card" href="?action=status"><span class="admin-card-value">' . count($pages) . '</span><strong>Состояние системы</strong><span>Права, лимиты и резервная копия</span></a>';
+    if (!$readOnly) {
+        $content .= '<a class="admin-card" href="?action=editors"><span class="admin-card-value">' . count(readUsers()) . '</span><strong>Редакторы</strong><span>Учётные записи и роли</span></a>'
+            . '<a class="admin-card" href="?action=links"><span class="admin-card-value">' . count(readSiteLinks()) . '</span><strong>Ссылки и главная</strong><span>Верхняя панель и статья по умолчанию</span></a>'
+            . '<a class="admin-card" href="?action=sections"><span class="admin-card-value">' . count(pageCategories($pages)) . '</span><strong>Разделы</strong><span>Порядок и переименование разделов</span></a>'
+            . '<a class="admin-card" href="?action=appearance"><span class="admin-card-value">' . h(explode(' — ', (string) (articleWidthChoices()[readSettings()['article_width']] ?? ''))[0]) . '</span><strong>Оформление</strong><span>Ширина статей и шрифты</span></a>'
+            . '<a class="admin-card" href="?action=icons"><span class="admin-card-value">' . count(readIconSets()) . '</span><strong>Наборы значков</strong><span>Маленькие изображения для статей</span></a>'
+            . '<a class="admin-card" href="?action=import"><span class="admin-card-value">URL</span><strong>Импорт страницы</strong><span>Создать статью из страницы сайта</span></a>';
+    }
+    $content .= '<a class="admin-card" href="?action=search"><span class="admin-card-value">⌕</span><strong>Поиск по справочнику</strong><span>Фильтры по разделам, типам и тегам</span></a>';
+    if (!$readOnly) {
+        $content .= '<a class="admin-card" href="?action=bulk"><span class="admin-card-value">' . count($pages) . '</span><strong>Массовые операции</strong><span>Раздел, тип, теги, корзина, экспорт и импорт</span></a>'
+            . '<a class="admin-card" href="?action=trash"><span class="admin-card-value">' . count(trashEntries()) . '</span><strong>Корзина</strong><span>Восстановление удалённых статей</span></a>'
+            . '<a class="admin-card" href="?action=snippets"><span class="admin-card-value">' . count(readSnippets()) . '</span><strong>Общие блоки</strong><span>Тексты для вставки в статьи</span></a>'
+            . '<a class="admin-card" href="?action=tags"><span class="admin-card-value">#' . count(tagUsage($pages)) . '</span><strong>Теги</strong><span>Переименование и объединение</span></a>';
+    }
+    $content .= '<a class="admin-card" href="?action=reports"><span class="admin-card-value">SVG</span><strong>Отчёты за период</strong><span>Действия, отзывы и графики</span></a>'
         . '<a class="admin-card" href="?action=integrations"><span class="admin-card-value">API</span><strong>Интеграции</strong><span>Webhook, RSS, OIDC и LDAP</span></a>'
+        . '<a class="admin-card" href="?action=digest"><span class="admin-card-value">' . (int) array_sum(contentDigest($pages)['counts']) . '</span><strong>Дайджест проблем</strong><span>Битые ссылки и устаревшие статьи</span></a>'
+        . '<a class="admin-card" href="?action=login-log"><span class="admin-card-value">' . count(loginLogEntries()) . '</span><strong>Журнал входов</strong><span>Входы, выходы и смена пароля</span></a>'
         . '</div>';
     renderPageShell('Обзор', $pages, $user, $content);
 }
@@ -543,7 +558,8 @@ function renderAdminDashboard(array $pages): void
  */
 function renderReviewQueue(array $pages, string $flash = '', string $flashKind = 'success'): void
 {
-    $user = requireEditor();
+    $user = requireAuthenticated(['admin', 'editor', 'observer']);
+    $readOnly = ($user['role'] ?? '') === 'observer';
     $overdue = [];
     $soon = [];
     $unscheduled = [];
@@ -566,7 +582,7 @@ function renderReviewQueue(array $pages, string $flash = '', string $flashKind =
     usort($overdue, static fn(array $a, array $b): int => $a['days'] <=> $b['days']);
     usort($soon, static fn(array $a, array $b): int => $a['days'] <=> $b['days']);
 
-    $row = static function (array $item): string {
+    $row = static function (array $item) use ($readOnly): string {
         $page = $item['page'];
         $meta = $item['meta'];
         $slug = (string) $page['slug'];
@@ -583,10 +599,11 @@ function renderReviewQueue(array $pages, string $flash = '', string $flashKind =
             . '<span class="review-item-meta">' . h((string) $page['category']) . '</span>'
             . $badge . $checked
             . '</div>'
-            . '<form method="post" action="?action=review-page" class="review-item-action">' . csrfField()
-            . '<input type="hidden" name="slug" value="' . h($slug) . '">'
-            . '<button class="tool-button" type="submit">Отметить проверенной</button>'
-            . '</form></li>';
+            . ($readOnly ? '' : '<form method="post" action="?action=review-page" class="review-item-action">' . csrfField()
+                . '<input type="hidden" name="slug" value="' . h($slug) . '">'
+                . '<button class="tool-button" type="submit">Отметить проверенной</button>'
+                . '</form>')
+            . '</li>';
     };
     $list = static function (array $items) use ($row): string {
         $html = '<ul class="review-list">';
@@ -635,7 +652,8 @@ function feedbackStatsForm(string $slug, array $stats, string $return = 'admin')
 
 function renderFeedbackManagement(array $pages, string $flash = '', string $flashKind = 'success'): void
 {
-    $user = requireAdmin();
+    $user = requireAdminRead();
+    $readOnly = ($user['role'] ?? '') === 'observer';
     $entries = feedbackEntries(1000);
     $archivedEntries = feedbackArchiveEntries(200);
     $archiveTotal = count(readJsonLines(FEEDBACK_ARCHIVE_FILE));
@@ -743,6 +761,12 @@ function renderFeedbackManagement(array $pages, string $flash = '', string $flas
                     ? 'Активных отзывов нет: отзывы перенесены в архив.'
                     : 'Активных отзывов пока нет.') . '</p>';
             }
+            if ($readOnly) {
+                $content .= '<p class="field-help">Статус: ' . h($statusLabels[$status['status']] ?? 'Новый')
+                    . (!empty($status['assignee']) ? ' · ответственный: ' . h((string) $status['assignee']) : '')
+                    . (!empty($status['response']) ? ' · ' . h((string) $status['response']) : '') . '</p></li>';
+                continue;
+            }
             $content .= feedbackStatsForm($slug, $totals);
             $content .= '<form method="post" action="?action=save-feedback-status" class="feedback-workflow">' . csrfField()
                 . '<input type="hidden" name="slug" value="' . h($slug) . '">'
@@ -798,7 +822,7 @@ function renderFeedbackManagement(array $pages, string $flash = '', string $flas
             $content .= '<li class="feedback-other-item"><div class="feedback-other-title"><a href="?page=' . rawurlencode((string) $slug) . '">' . h($title) . '</a>'
                 . '<span class="feedback-stat-counts"><span class="feedback-positive">Плюсы: ' . (int) $totals['helpful'] . '</span>'
                 . '<span class="feedback-negative">Минусы: ' . (int) $totals['unhelpful'] . '</span></span></div>'
-                . feedbackStatsForm((string) $slug, $totals) . '</li>';
+                . ($readOnly ? '' : feedbackStatsForm((string) $slug, $totals)) . '</li>';
         }
         $content .= '</ul></details>';
     }
@@ -807,7 +831,7 @@ function renderFeedbackManagement(array $pages, string $flash = '', string $flas
 
 function renderAuditPage(array $pages): void
 {
-    $user = requireAdmin();
+    $user = requireAdminRead();
     $query = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
     $actor = isset($_GET['actor']) && is_string($_GET['actor']) ? trim($_GET['actor']) : '';
     $from = isset($_GET['from']) && is_string($_GET['from']) && validReviewDate($_GET['from']) !== null ? $_GET['from'] : '';
@@ -888,9 +912,46 @@ function renderAuditPage(array $pages): void
     renderPageShell('Журнал действий', $pages, $user, $content);
 }
 
+function renderLoginLogPage(array $pages, string $flash = '', string $flashKind = 'success'): void
+{
+    requireAdminRead();
+    $query = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
+    $entries = loginLogEntries(500, $query);
+    $content = $flash !== '' ? renderMessage($flash, $flashKind) : '';
+    $content .= '<div class="editor-heading"><a class="back-link" href="?action=admin">← В админку</a><h1>Журнал входов</h1>'
+        . '<p>Успешные и неудачные входы, выходы, смена пароля и операции с passkey. Хранится отдельно от журнала действий.</p>'
+        . '<p><a class="secondary-button" href="?action=export-login-log-csv' . ($query !== '' ? '&amp;q=' . rawurlencode($query) : '') . '">Экспорт CSV</a></p></div>';
+    $content .= '<form class="audit-filter" method="get" action="./" role="search">'
+        . '<input type="hidden" name="action" value="login-log">'
+        . '<label class="sr-only" for="login-log-q">Поиск по журналу входов</label>'
+        . '<input id="login-log-q" type="search" name="q" value="' . h($query) . '" placeholder="Логин, событие, IP…">'
+        . '<button class="tool-button" type="submit">Найти</button>'
+        . ($query !== '' ? '<a class="secondary-button" href="?action=login-log">Сбросить</a>' : '')
+        . '</form>';
+    if ($entries === []) {
+        $content .= '<p class="empty-note">' . ($query !== '' ? 'По фильтру ничего не найдено.' : 'Журнал входов пока пуст.') . '</p>';
+    } else {
+        $content .= '<ul class="audit-list">';
+        foreach ($entries as $entry) {
+            $event = (string) ($entry['event'] ?? '');
+            $status = (string) ($entry['status'] ?? '');
+            $content .= '<li class="audit-item"><span class="audit-time">' . h(formatDateTime((int) strtotime((string) ($entry['at'] ?? '')))) . '</span>'
+                . '<span class="audit-actor">' . h((string) ($entry['username'] ?? '—')) . '</span>'
+                . '<span class="audit-action">' . h(loginLogEventLabel($event)) . '</span>'
+                . '<span class="audit-details">' . h((string) ($entry['details'] ?? '')) . '</span>'
+                . '<span class="audit-client">' . h((string) ($entry['ua'] ?? '—'))
+                . (!empty($entry['ip']) ? ' · ' . h((string) $entry['ip']) : '')
+                . ($status === 'failure' ? ' · ошибка' : '') . '</span></li>';
+        }
+        $content .= '</ul>';
+    }
+    renderPageShell('Журнал входов', $pages, currentUser(), $content);
+}
+
 function renderStatusPage(array $pages): void
 {
-    $user = requireAdmin();
+    $user = requireAdminRead();
+    $readOnly = ($user['role'] ?? '') === 'observer';
     $checks = [];
     foreach (['data' => DATA_DIR, 'статьи' => ARTICLES_DIR, 'временные вложения' => STAGING_DIR, 'значки' => ICONS_DIR, 'история' => HISTORY_DIR, 'черновики' => DRAFTS_DIR] as $label => $directory) {
         $checks[] = [
@@ -925,6 +986,30 @@ function renderStatusPage(array $pages): void
         'label' => 'Схема данных',
         'ok' => $schemaVersion >= SCHEMA_VERSION,
         'details' => 'версия ' . $schemaVersion . ' из ' . SCHEMA_VERSION,
+    ];
+    $contrastReport = themeContrastChecks();
+    $contrastFailed = array_values(array_filter($contrastReport, static fn(array $item): bool => empty($item['ok'])));
+    $checks[] = [
+        'label' => 'Контраст тем (WCAG)',
+        'ok' => $contrastFailed === [],
+        'details' => $contrastFailed === []
+            ? 'Проверено пар: ' . count($contrastReport) . ', все соответствуют порогам'
+            : 'Ниже порога: ' . implode('; ', array_map(static fn(array $item): string => $item['theme'] . ': ' . $item['pair'] . ' (' . $item['ratio'] . ')', $contrastFailed)),
+    ];
+    $auditCheck = verifyAuditChain();
+    $checks[] = [
+        'label' => 'Цепочка подписей журнала действий',
+        'ok' => !empty($auditCheck['ok']),
+        'details' => (!empty($auditCheck['ok']) ? 'Проверено записей: ' . (int) $auditCheck['checked'] . ' · ' : 'Ошибка: ') . (string) $auditCheck['reason'],
+    ];
+    $backupVerification = readBackupVerification();
+    $checks[] = [
+        'label' => 'Проверка восстановления резервной копии',
+        'ok' => $backupVerification === null || !empty($backupVerification['ok']),
+        'details' => $backupVerification === null
+            ? 'Ещё не выполнялась. Запуск по расписанию: php tools/backup-verify.php'
+            : ((string) ($backupVerification['name'] ?? '—') !== '' ? (string) $backupVerification['name'] . ' · ' : '')
+                . formatDateTime((int) ($backupVerification['timestamp'] ?? 0)) . ' · ' . (string) ($backupVerification['details'] ?? ''),
     ];
     $libre = getenv('HELP_LIBREOFFICE_BIN');
     $libre = is_string($libre) ? trim($libre) : '';
@@ -973,20 +1058,33 @@ function renderStatusPage(array $pages): void
     $backupKeySet = (string) getenv('HELP_BACKUP_KEY') !== '';
     $content .= '</ul>'
         . '<div class="status-summary"><span>Статей: ' . count($pages) . '</span><span>Вложений: ' . $attachmentCount . '</span><span>Занято: ' . h(formatByteSize($storage)) . '</span></div>'
-        . '<section class="management-section backup-policy"><h2>Политика резервных копий</h2>'
-        . '<form method="post" action="?action=save-backup-policy" class="stack-form">' . csrfField()
-        . '<label>Хранить последних копий<input type="number" name="backup_keep" min="1" max="50" required value="' . (int) ($backupSettings['backup_keep'] ?? BACKUP_KEEP_COUNT) . '"></label>'
-        . '<label class="checkbox-label"><input type="checkbox" name="backup_encrypt" value="1"' . (!empty($backupSettings['backup_encrypt']) ? ' checked' : '') . '> Шифровать серверные копии (AES-256-GCM, ключ из HELP_BACKUP_KEY)</label>'
-        . '<p class="field-help">Ключ шифрования сейчас ' . ($backupKeySet ? 'задан' : 'не задан') . '. Для каждой копии сохраняется контрольная сумма SHA-256. Автоматическое создание по расписанию: <code>php tools/backup.php --keep=5</code>.</p>'
-        . '<button class="secondary-button" type="submit">Сохранить политику</button></form></section>'
+        . '<section class="management-section backup-policy"><h2>Политика резервных копий</h2>';
+    if (!$readOnly) {
+        $content .= '<form method="post" action="?action=save-backup-policy" class="stack-form">' . csrfField()
+            . '<label>Хранить последних копий<input type="number" name="backup_keep" min="1" max="50" required value="' . (int) ($backupSettings['backup_keep'] ?? BACKUP_KEEP_COUNT) . '"></label>'
+            . '<label class="checkbox-label"><input type="checkbox" name="backup_encrypt" value="1"' . (!empty($backupSettings['backup_encrypt']) ? ' checked' : '') . '> Шифровать серверные копии (AES-256-GCM, ключ из HELP_BACKUP_KEY)</label>'
+            . '<p class="field-help">Ключ шифрования сейчас ' . ($backupKeySet ? 'задан' : 'не задан') . '. Для каждой копии сохраняется контрольная сумма SHA-256. Автоматическое создание по расписанию: <code>php tools/backup.php --keep=5</code>; проверка восстановления: <code>php tools/backup-verify.php</code>; ротация ключа: <code>php tools/backup-rotate-key.php --old=… --new=…</code>.</p>'
+            . '<button class="secondary-button" type="submit">Сохранить политику</button></form>';
+    } else {
+        $content .= '<p class="field-help">Хранить копий: ' . (int) ($backupSettings['backup_keep'] ?? BACKUP_KEEP_COUNT)
+            . '. Шифрование: ' . (!empty($backupSettings['backup_encrypt']) ? 'включено' : 'выключено') . '.</p>';
+    }
+    $content .= '</section>'
         . '<section class="backup-section"><h2>Резервная копия</h2>'
         . ($zipAvailable
             ? '<p>Скачайте ZIP-архив со статьями, вложениями, историей, настройками и учётными записями или создайте копию на сервере.</p>'
             : '<p>Модуль ZIP в PHP не включён, поэтому будет скачан JSON со статьями, настройками, историей отзывов и списком вложений. Сами файлы вложений нужно копировать с сервера отдельно.</p>')
-        . '<div class="backup-actions"><a class="primary-button" href="?action=backup">Скачать ' . ($zipAvailable ? 'ZIP-архив' : 'JSON-копию') . '</a>';
+        . '<div class="backup-actions">';
+    if (!$readOnly) {
+        $content .= '<a class="primary-button" href="?action=backup">Скачать ' . ($zipAvailable ? 'ZIP-архив' : 'JSON-копию') . '</a>';
+    }
     if ($zipAvailable) {
-        $content .= '<form method="post" action="?action=create-backup" class="inline-form">' . csrfField()
-            . '<button class="secondary-button" type="submit">Создать копию на сервере</button></form>';
+        if (!$readOnly) {
+            $content .= '<form method="post" action="?action=create-backup" class="inline-form">' . csrfField()
+                . '<button class="secondary-button" type="submit">Создать копию на сервере</button></form>'
+                . '<form method="post" action="?action=verify-backup" class="inline-form">' . csrfField()
+                . '<button class="secondary-button" type="submit">Проверить восстановление</button></form>';
+        }
     }
     $content .= '</div>';
     if ($zipAvailable) {
@@ -1005,12 +1103,15 @@ function renderStatusPage(array $pages): void
                 } elseif (is_file(BACKUP_DIR . '/' . $copy['name'] . '.sha256')) {
                     $badges[] = 'контрольная сумма не совпадает';
                 }
-                $content .= '<li><a href="?action=download-backup&amp;name=' . rawurlencode($copy['name']) . '">' . h($copy['name']) . '</a>'
+                $content .= '<li>' . ($readOnly
+                    ? '<strong>' . h($copy['name']) . '</strong>'
+                    : '<a href="?action=download-backup&amp;name=' . rawurlencode($copy['name']) . '">' . h($copy['name']) . '</a>')
                     . '<span>' . h(formatByteSize($copy['size'])) . ' · ' . h(formatDateTime($copy['time']))
                     . ($badges !== [] ? ' · ' . h(implode(', ', $badges)) : '') . '</span></li>';
             }
             $content .= '</ul>';
         }
+        if (!$readOnly) {
         $content .= '<details class="backup-restore"><summary>Восстановить из ZIP-архива</summary>'
             . '<p class="field-help">Восстановление заменит статьи, настройки, учётные записи и журналы данными из архива. Перед заменой автоматически создаётся копия текущих данных в data/backup. Поддерживаются только архивы, созданные этим приложением.</p>'
             . '<form method="post" action="?action=restore-backup" enctype="multipart/form-data" class="stack-form" data-confirm="Восстановить данные из архива? Текущие данные будут заменены.">' . csrfField()
@@ -1018,6 +1119,7 @@ function renderStatusPage(array $pages): void
             . '<label class="checkbox-label"><input type="checkbox" name="confirm" value="1" required> Понимаю, что текущие данные будут заменены</label>'
             . '<button class="danger-button" type="submit">Восстановить данные</button></form>'
             . '<p class="fine-print">Для больших архивов или восстановления без браузера используйте CLI: <code>php tools/restore-backup.php archive.zip</code>.</p></details>';
+        }
     }
     $content .= '</section>';
     renderPageShell('Состояние системы', $pages, $user, $content);
@@ -1025,7 +1127,7 @@ function renderStatusPage(array $pages): void
 
 function renderSearchInsights(array $pages): void
 {
-    $user = requireAdmin();
+    $user = requireAdminRead();
     $entries = searchLogEntries();
     $queries = [];
     $zero = [];
@@ -1073,7 +1175,7 @@ function renderSearchInsights(array $pages): void
 
 function renderAccountPage(array $pages, string $flash = '', string $flashKind = 'success'): void
 {
-    $user = requireEditor();
+    $user = requireAuthenticated();
     $client = describeUserAgent();
     $loginInfo = $_SESSION['login_info'] ?? null;
     $currentUa = is_array($loginInfo) && isset($loginInfo['ua']) ? (string) $loginInfo['ua'] : $client['label'];
@@ -1181,12 +1283,37 @@ function renderAccountPage(array $pages, string $flash = '', string $flashKind =
         . '<p class="fine-print">Текущий сеанс останется активным. Остальные устройства потребуют повторного входа.</p>'
         . '<form method="post" action="?action=logout-all" data-confirm="Завершить все другие сеансы этой учётной записи?">' . csrfField()
         . '<button class="secondary-button" type="submit">Выйти на всех устройствах</button></form></section>';
+    $passkeys = is_array($accountRecord['webauthn'] ?? null) ? array_values($accountRecord['webauthn']) : [];
+    $passkeySection = '<section class="management-section account-section account-passkeys"><h2>Passkeys (WebAuthn)</h2>'
+        . '<p class="field-help">Passkey позволяет входить с отпечатком пальца, лицом или PIN устройства без пароля. TOTP при этом можно оставить как резервный способ.</p>';
+    if ($passkeys === []) {
+        $passkeySection .= '<p class="empty-note">Passkeys пока не добавлены.</p>';
+    } else {
+        $passkeySection .= '<ul class="management-list passkey-list">';
+        foreach ($passkeys as $passkey) {
+            $passkeyId = (string) ($passkey['id'] ?? '');
+            $passkeySection .= '<li><div><strong>' . h((string) ($passkey['name'] ?? 'Passkey')) . '</strong>'
+                . '<span class="field-help">Добавлен ' . h(formatDateTime((int) ($passkey['created_at'] ?? 0)))
+                . (!empty($passkey['last_used_at']) ? ' · использован ' . h(formatDateTime((int) $passkey['last_used_at'])) : '')
+                . '</span></div>'
+                . '<form method="post" action="?action=webauthn-remove" class="inline-form" data-confirm="Удалить этот passkey?">' . csrfField()
+                . '<input type="hidden" name="credential" value="' . h($passkeyId) . '">'
+                . '<button class="danger-button" type="submit">Удалить</button></form></li>';
+        }
+        $passkeySection .= '</ul>';
+    }
+    $passkeySection .= '<form class="stack-form" data-passkey-register-form>' . csrfField()
+        . '<label>Название устройства<input name="passkey_name" maxlength="60" placeholder="Ноутбук, телефон…"></label>'
+        . '<p class="field-help" data-passkey-status role="status" aria-live="polite"></p>'
+        . '<button class="primary-button" type="button" data-passkey-register>Добавить passkey</button></form></section>';
+    $content .= $passkeySection;
     renderPageShell('Учётная запись', $pages, $user, $content);
 }
 
 function renderLinkCheckPage(array $pages): void
 {
-    $user = requireAdmin();
+    $user = requireAdminRead();
+    $readOnly = ($user['role'] ?? '') === 'observer';
     $broken = brokenInternalLinks($pages);
     $titles = [];
     foreach ($pages as $page) {
@@ -1204,15 +1331,15 @@ function renderLinkCheckPage(array $pages): void
             foreach ($missing as $target) {
                 $content .= '<li><code>[[' . h($target) . ']]</code><span>статья не найдена</span></li>';
             }
-            $content .= '</ul><a class="tool-button" href="?action=edit&amp;page=' . rawurlencode($slug) . '">Исправить</a></li>';
+            $content .= '</ul>' . ($readOnly ? '' : '<a class="tool-button" href="?action=edit&amp;page=' . rawurlencode($slug) . '">Исправить</a>') . '</li>';
         }
         $content .= '</ul>';
     }
     $external = readExternalLinkResults();
     $content .= '<section class="management-section external-links"><h2>Внешние ссылки</h2>'
         . '<p class="field-help">Проверка отправляет HTTP-запрос к внешним адресам из статей (с таймаутом, без проверки локальных и служебных адресов). Результат сохраняется до следующей проверки.</p>'
-        . '<form method="post" action="?action=check-external-links" class="inline-form">' . csrfField()
-        . '<button class="secondary-button" type="submit">Проверить внешние ссылки</button></form>';
+        . ($readOnly ? '' : '<form method="post" action="?action=check-external-links" class="inline-form">' . csrfField()
+        . '<button class="secondary-button" type="submit">Проверить внешние ссылки</button></form>');
     if ($external === []) {
         $content .= '<p class="empty-note">Внешние ссылки ещё не проверялись.</p>';
     } elseif (empty($external['results'])) {
@@ -1237,7 +1364,7 @@ function renderLinkCheckPage(array $pages): void
 
 function renderReadingInsights(array $pages): void
 {
-    $user = requireAdmin();
+    $user = requireAdminRead();
     $views = readPageViews();
     $deviceTotals = [];
     $browserTotals = [];

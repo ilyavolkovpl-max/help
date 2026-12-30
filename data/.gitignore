@@ -43,6 +43,12 @@ schema.json
 link-check.json
 rate-limit.json
 webhook-log.jsonl
+webhook-queue.json
+.webhook-queue-check
+login-log.jsonl
+audit.key
+backup-verify.json
+trash-cleanup.json
 oidc.json
 ldap.json
 oidc-jwks.json

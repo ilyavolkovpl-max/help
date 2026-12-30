@@ -16,7 +16,72 @@ function defaultPageMeta(): array
         'reviewed_by' => '',
         'type' => 'article',
         'tags' => [],
+        'publish_at' => '',
+        'expire_at' => '',
     ];
+}
+
+function normalizePublicationDate(string $value): string
+{
+    $value = trim($value);
+    if ($value === '') {
+        return '';
+    }
+    foreach (['Y-m-d\TH:i', 'Y-m-d\TH:i:s', 'Y-m-d H:i'] as $format) {
+        $date = DateTimeImmutable::createFromFormat('!' . $format, $value);
+        $errors = DateTimeImmutable::getLastErrors();
+        if ($date !== false && ($errors === false || ((int) $errors['warning_count'] === 0 && (int) $errors['error_count'] === 0))) {
+            return $date->format('Y-m-d\TH:i');
+        }
+    }
+    return '';
+}
+
+function publicationTimestamp(string $value): int
+{
+    $normalized = normalizePublicationDate($value);
+    if ($normalized === '') {
+        return 0;
+    }
+    $timestamp = strtotime(str_replace('T', ' ', $normalized) . ':00');
+    return $timestamp === false ? 0 : $timestamp;
+}
+
+/**
+ * Publication state: published, scheduled (publish_at is in the future) or
+ * expired (expire_at has passed).
+ */
+function pagePublicationState(array $meta, ?int $now = null): string
+{
+    $now ??= time();
+    $publishAt = publicationTimestamp((string) ($meta['publish_at'] ?? ''));
+    $expireAt = publicationTimestamp((string) ($meta['expire_at'] ?? ''));
+    if ($publishAt > 0 && $publishAt > $now) {
+        return 'scheduled';
+    }
+    if ($expireAt > 0 && $expireAt <= $now) {
+        return 'expired';
+    }
+    return 'published';
+}
+
+function pagePublicationBadge(array $meta): string
+{
+    $state = pagePublicationState($meta);
+    if ($state === 'scheduled') {
+        return '<span class="freshness-badge freshness-planned" data-publication-state="scheduled">Запланирована публикация на '
+            . h(date('d.m.Y, H:i', publicationTimestamp((string) $meta['publish_at']))) . '</span>';
+    }
+    if ($state === 'expired') {
+        return '<span class="freshness-badge freshness-overdue" data-publication-state="expired">Снята с публикации '
+            . h(date('d.m.Y, H:i', publicationTimestamp((string) $meta['expire_at']))) . '</span>';
+    }
+    $expireAt = publicationTimestamp((string) ($meta['expire_at'] ?? ''));
+    if ($expireAt > 0) {
+        return '<span class="freshness-badge freshness-ok" data-publication-state="published">Опубликовано до '
+            . h(date('d.m.Y, H:i', $expireAt)) . '</span>';
+    }
+    return '';
 }
 
 function validReviewDate(string $value): ?string

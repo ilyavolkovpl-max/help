@@ -143,7 +143,25 @@ function revokeActiveSession(string $username, string $sid): bool
     return $removed;
 }
 
-function requireEditor(): array
+function normalizeUserRole(string $role): string
+{
+    return in_array($role, ['admin', 'editor', 'observer'], true) ? $role : 'editor';
+}
+
+function userRoleLabel(string $role): string
+{
+    return match ($role) {
+        'admin' => 'Администратор',
+        'observer' => 'Наблюдатель',
+        default => 'Редактор',
+    };
+}
+
+/**
+ * Verify the current session against users.json and return the account.
+ * $allowedRoles restricts which roles may use the current endpoint.
+ */
+function requireAuthenticated(array $allowedRoles = ['admin', 'editor', 'observer']): array
 {
     $user = currentUser();
     if ($user === null) {
@@ -166,7 +184,14 @@ function requireEditor(): array
                 session_regenerate_id(true);
                 redirectTo('action=login');
             }
-            $role = (string) ($candidate['role'] ?? 'editor');
+            $role = normalizeUserRole((string) ($candidate['role'] ?? 'editor'));
+            if (!in_array($role, $allowedRoles, true)) {
+                http_response_code(403);
+                $message = $role === 'observer'
+                    ? 'Наблюдатель может только просматривать админку.'
+                    : 'Эта страница доступна только администратору.';
+                exit($message);
+            }
             $_SESSION['user'] = ['username' => $candidate['username'], 'role' => $role, 'sv' => $version];
             $_SESSION['last_seen'] = time();
             return ['username' => $candidate['username'], 'role' => $role, 'sv' => $version];
@@ -178,14 +203,25 @@ function requireEditor(): array
     redirectTo('action=login');
 }
 
+/**
+ * Editors and administrators may change content. Observers are read-only.
+ */
+function requireEditor(): array
+{
+    return requireAuthenticated(['admin', 'editor']);
+}
+
 function requireAdmin(): array
 {
-    $editor = requireEditor();
-    if (($editor['role'] ?? 'editor') !== 'admin') {
-        http_response_code(403);
-        exit('Эта страница доступна только администратору.');
-    }
-    return $editor;
+    return requireAuthenticated(['admin']);
+}
+
+/**
+ * Read-only administrative screens are available to administrators and observers.
+ */
+function requireAdminRead(): array
+{
+    return requireAuthenticated(['admin', 'observer']);
 }
 
 function loginAttemptKey(string $username): string
@@ -299,7 +335,11 @@ function ensureAdminAccount(): void
     }
 }
 
-function finishLogin(array $candidate): never
+/**
+ * Establish an authenticated session for $candidate without redirecting.
+ * Shared by password/TOTP, OIDC and passkey sign-in.
+ */
+function completeLogin(array $candidate, string $method = 'password'): void
 {
     $username = (string) $candidate['username'];
     clearLoginFailures($username);
@@ -327,20 +367,38 @@ function finishLogin(array $candidate): never
     } catch (Throwable $loginInfoError) {
         error_log('Help last login update failed: ' . $loginInfoError->getMessage());
     }
-    $_SESSION['user'] = ['username' => $username, 'role' => (string) ($candidate['role'] ?? 'editor'), 'sv' => $version];
+    $role = normalizeUserRole((string) ($candidate['role'] ?? 'editor'));
+    $_SESSION['user'] = ['username' => $username, 'role' => $role, 'sv' => $version];
     $_SESSION['last_seen'] = time();
     $_SESSION['sid'] = bin2hex(random_bytes(16));
     registerActiveSession($username);
+    $uaChanged = $previousKey !== '' && !hash_equals($previousKey, $client['key']);
     $_SESSION['login_info'] = [
         'at' => time(),
         'ua' => $client['label'],
         'prev_at' => $previousAt,
         'prev_ua' => $previousUa,
-        'ua_changed' => $previousKey !== '' && !hash_equals($previousKey, $client['key']),
+        'ua_changed' => $uaChanged,
+        'method' => $method,
     ];
-    unset($_SESSION['pending_2fa'], $_SESSION['totp_setup_secret']);
-    auditLog('Вход', $username);
-    $_SESSION['flash'] = 'Вы вошли как редактор.';
+    unset($_SESSION['pending_2fa'], $_SESSION['totp_setup_secret'], $_SESSION['webauthn_challenge']);
+    auditLog('Вход', $username . ' · ' . $method);
+    loginLog($username, 'login', 'Успешный вход (' . $method . ')', 'success');
+    dispatchWebhook('user.login', [
+        'username' => $username,
+        'role' => $role,
+        'method' => $method,
+        'client' => $client['label'],
+        'ip' => (string) ($_SERVER['REMOTE_ADDR'] ?? ''),
+        'previous_login_at' => $previousAt,
+        'client_changed' => $uaChanged,
+    ]);
+    $_SESSION['flash'] = 'Вы вошли как ' . mb_strtolower(userRoleLabel($role), 'UTF-8') . '.';
+}
+
+function finishLogin(array $candidate, string $method = 'password'): never
+{
+    completeLogin($candidate, $method);
     redirectTo();
 }
 

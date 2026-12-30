@@ -265,6 +265,270 @@ test('external identity provisioning assigns roles and reuses existing accounts'
   assert.equal(data.count, 2);
 });
 
+test('WebAuthn helpers decode CBOR and verify ES256 signatures', () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const jwk = publicKey.export({ format: 'jwk' });
+  const payload = 'webauthn-unit-payload';
+  const signature = crypto.sign('sha256', Buffer.from(payload), {
+    key: privateKey,
+    dsaEncoding: 'ieee-p1363',
+  });
+  const result = phpRun(`
+    require 'lib/oidc.php';
+    require 'lib/webauthn.php';
+    $cose = [
+      1 => 2,
+      3 => -7,
+      -1 => 1,
+      -2 => base64_decode('${jwk.x.replace(/-/g, '+').replace(/_/g, '/')}='),
+      -3 => base64_decode('${jwk.y.replace(/-/g, '+').replace(/_/g, '/')}='),
+    ];
+    $parsed = webauthnCoseToPem($cose);
+    $signature = base64_decode('${signature.toString('base64')}');
+    $cbor = cborDecode(hex2bin('a2010203f5'));
+    $nested = cborDecode(hex2bin('a1616102'));
+    $truncated = false;
+    try {
+      cborDecode(hex2bin('a201'));
+    } catch (Throwable $error) {
+      $truncated = true;
+    }
+    echo json_encode([
+      'alg' => $parsed['alg'],
+      'pem' => str_starts_with($parsed['pem'], '-----BEGIN PUBLIC KEY-----'),
+      'ok' => webauthnVerifySignature($parsed['pem'], $parsed['alg'], '${payload}', $signature),
+      'tampered' => webauthnVerifySignature($parsed['pem'], $parsed['alg'], 'tampered', $signature),
+      'cbor' => ($cbor[1] ?? null) === 2 && ($cbor[3] ?? null) === true,
+      'nested' => ($nested['a'] ?? null) === 2,
+      'truncated' => $truncated,
+    ]);
+  `);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const data = JSON.parse(result.stdout);
+  assert.equal(data.alg, -7);
+  assert.equal(data.pem, true);
+  assert.equal(data.ok, true);
+  assert.equal(data.tampered, false);
+  assert.equal(data.cbor, true);
+  assert.equal(data.nested, true);
+  assert.equal(data.truncated, true);
+});
+
+test('OIDC id_token verification rejects wrong nonce, expired tokens and unknown issuers', () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'unit-key', alg: 'RS256', use: 'sig' };
+  const b64url = (value) => Buffer.from(value).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const makeToken = (claims, header = { alg: 'RS256', typ: 'JWT', kid: 'unit-key' }) => {
+    const head = b64url(JSON.stringify(header));
+    const body = b64url(JSON.stringify(claims));
+    const signature = crypto.sign('RSA-SHA256', Buffer.from(`${head}.${body}`), privateKey).toString('base64url');
+    return `${head}.${body}.${signature}`;
+  };
+  const base = {
+    iss: 'https://issuer.example',
+    aud: 'client-id',
+    sub: 'subject-1',
+    exp: now + 600,
+    iat: now,
+    nonce: 'expected-nonce',
+  };
+  const tokens = {
+    valid: makeToken(base),
+    wrongNonce: makeToken({ ...base, nonce: 'other-nonce' }),
+    expired: makeToken({ ...base, exp: now - 300 }),
+    wrongAud: makeToken({ ...base, aud: 'someone-else' }),
+    wrongIss: makeToken({ ...base, iss: 'https://evil.example' }),
+    notBefore: makeToken({ ...base, nbf: now + 600 }),
+    algNone: makeToken(base, { alg: 'none', typ: 'JWT', kid: 'unit-key' }),
+  };
+  const result = phpRun(`
+    require 'lib/helpers.php';
+    require 'lib/security.php';
+    require 'lib/oidc.php';
+    $temp = sys_get_temp_dir() . '/help-oidc-test-' . bin2hex(random_bytes(4));
+    @mkdir($temp, 0700, true);
+    define('OIDC_JWKS_FILE', $temp . '/oidc-jwks.json');
+    writeJsonAtomic(OIDC_JWKS_FILE, ['fetched_at' => time(), 'keys' => [json_decode('${JSON.stringify(jwk)}', true)]]);
+    $config = [
+      'issuer' => 'https://issuer.example',
+      'client_id' => 'client-id',
+      'jwks_uri' => 'https://issuer.example/jwks',
+    ];
+    $tokens = json_decode('${JSON.stringify(tokens)}', true);
+    $probe = function (string $jwt) use ($config): bool {
+      try {
+        oidcVerifyIdToken($jwt, $config, 'expected-nonce');
+        return true;
+      } catch (Throwable $error) {
+        return false;
+      }
+    };
+    $valid = oidcVerifyIdToken($tokens['valid'], $config, 'expected-nonce');
+    echo json_encode([
+      'sub' => $valid['sub'] ?? '',
+      'wrongNonce' => $probe($tokens['wrongNonce']),
+      'expired' => $probe($tokens['expired']),
+      'wrongAud' => $probe($tokens['wrongAud']),
+      'wrongIss' => $probe($tokens['wrongIss']),
+      'notBefore' => $probe($tokens['notBefore']),
+      'algNone' => $probe($tokens['algNone']),
+    ]);
+    @unlink(OIDC_JWKS_FILE);
+    @unlink($temp . '/oidc-jwks.json.lock');
+    @rmdir($temp);
+  `);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const data = JSON.parse(result.stdout);
+  assert.equal(data.sub, 'subject-1');
+  assert.equal(data.wrongNonce, false);
+  assert.equal(data.expired, false);
+  assert.equal(data.wrongAud, false);
+  assert.equal(data.wrongIss, false);
+  assert.equal(data.notBefore, false);
+  assert.equal(data.algNone, false);
+});
+
+test('LDAP configuration normalizes defaults and never authenticates an empty password', () => {
+  const result = phpRun(`
+    require 'lib/security.php';
+    require 'lib/oidc.php';
+    $temp = sys_get_temp_dir() . '/help-ldap-test-' . bin2hex(random_bytes(4));
+    @mkdir($temp, 0700, true);
+    define('LDAP_CONFIG_FILE', $temp . '/ldap.json');
+    $missing = ldapConfig();
+    file_put_contents(LDAP_CONFIG_FILE, json_encode(['enabled' => false, 'host' => 'ldap.example.test']));
+    $disabled = ldapConfig();
+    file_put_contents(LDAP_CONFIG_FILE, json_encode([
+      'enabled' => true,
+      'host' => 'ldap.example.test',
+      'port' => '636',
+      'starttls' => 1,
+      'base_dn' => 'dc=example,dc=test',
+      'default_role' => 'admin',
+      'admin_users' => ['boss'],
+    ]));
+    $config = ldapConfig();
+    echo json_encode([
+      'missing' => $missing === null,
+      'disabled' => $disabled === null,
+      'port' => $config['port'] ?? 0,
+      'starttls' => $config['starttls'] ?? false,
+      'filter' => $config['user_filter'] ?? '',
+      'role' => $config['default_role'] ?? '',
+      'admins' => $config['admin_users'] ?? [],
+      'empty_password' => ldapAuthenticate('user', '') === null,
+    ]);
+    @unlink(LDAP_CONFIG_FILE);
+    @rmdir($temp);
+  `);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const data = JSON.parse(result.stdout);
+  assert.equal(data.missing, true);
+  assert.equal(data.disabled, true);
+  assert.equal(data.port, 636);
+  assert.equal(data.starttls, true);
+  assert.equal(data.filter, '(uid={username})');
+  assert.equal(data.role, 'admin');
+  assert.deepEqual(data.admins, ['boss']);
+  assert.equal(data.empty_password, true);
+});
+
+test('rate limit buckets block after the threshold, stay isolated and can be cleared', () => {
+  const result = phpRun(`
+    $temp = sys_get_temp_dir() . '/help-rate-test-' . bin2hex(random_bytes(4));
+    @mkdir($temp, 0700, true);
+    define('RATE_LIMIT_FILE', $temp . '/rate-limit.json');
+    require 'lib/security.php';
+    require 'lib/helpers.php';
+    require 'lib/extensions.php';
+    require 'lib/auth.php';
+    $first = rateLimitRegister('bucket-a', 3, 60);
+    $second = rateLimitRegister('bucket-a', 3, 60);
+    $third = rateLimitRegister('bucket-a', 3, 60);
+    $blocked = rateLimitBlockedSeconds('bucket-a', 3, 60);
+    $other = rateLimitBlockedSeconds('bucket-b', 3, 60);
+    rateLimitClear('bucket-a');
+    $cleared = rateLimitBlockedSeconds('bucket-a', 3, 60);
+    echo json_encode([
+      'first' => $first,
+      'second' => $second,
+      'blocked' => $blocked > 0,
+      'third' => $third > 0,
+      'other' => $other,
+      'cleared' => $cleared,
+    ]);
+    @unlink(RATE_LIMIT_FILE);
+    @unlink(RATE_LIMIT_FILE . '.lock');
+    @rmdir($temp);
+  `);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const data = JSON.parse(result.stdout);
+  assert.equal(data.first, 0);
+  assert.equal(data.second, 0);
+  assert.equal(data.blocked, true);
+  assert.equal(data.third, true);
+  assert.equal(data.other, 0);
+  assert.equal(data.cleared, 0);
+});
+
+test('audit log HMAC chain detects tampering and broken links', () => {
+  const result = phpRun(`
+    $temp = sys_get_temp_dir() . '/help-audit-test-' . bin2hex(random_bytes(4));
+    @mkdir($temp, 0700, true);
+    define('AUDIT_FILE', $temp . '/audit.jsonl');
+    define('AUDIT_KEY_FILE', $temp . '/audit.key');
+    require 'lib/helpers.php';
+    require 'lib/security.php';
+    require 'lib/logs.php';
+    $key = 'unit-audit-key';
+    $first = ['at' => '2026-01-01T10:00:00+00:00', 'actor' => 'admin', 'action' => 'first', 'details' => 'one'];
+    $first['prev'] = 'genesis';
+    $first['mac'] = auditEntryMac($first, $key);
+    $second = ['at' => '2026-01-01T10:01:00+00:00', 'actor' => 'admin', 'action' => 'second', 'details' => 'two'];
+    $second['prev'] = $first['mac'];
+    $second['mac'] = auditEntryMac($second, $key);
+    $valid = verifyAuditChain([$first, $second], $key);
+    $tampered = $second;
+    $tampered['details'] = 'changed';
+    $badMac = verifyAuditChain([$first, $tampered], $key);
+    $replaced = $second;
+    $replaced['prev'] = 'other-mac';
+    $replaced['mac'] = auditEntryMac($replaced, $key);
+    $badChain = verifyAuditChain([$first, $replaced], $key);
+    $legacy = verifyAuditChain([['at' => '2025-01-01T00:00:00+00:00', 'action' => 'old'], $first], $key);
+    $noKey = verifyAuditChain([$first, $second], '');
+    echo json_encode([
+      'valid' => $valid,
+      'badMac' => $badMac,
+      'badChain' => $badChain,
+      'legacy' => $legacy,
+      'noKey' => $noKey,
+    ]);
+    @rmdir($temp);
+  `);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const data = JSON.parse(result.stdout);
+  assert.equal(data.valid.ok, true);
+  assert.equal(data.valid.checked, 2);
+  assert.equal(data.badMac.ok, false);
+  assert.equal(data.badChain.ok, false);
+  assert.equal(data.legacy.ok, true);
+  assert.equal(data.noKey.ok, false);
+});
+
+test('theme contrast checks pass WCAG for both light and dark palettes', () => {
+  const checks = phpJson(`
+    require 'lib/security.php';
+    echo json_encode(themeContrastChecks(), JSON_UNESCAPED_UNICODE);
+  `);
+  assert.ok(checks.length >= 10);
+  for (const check of checks) {
+    assert.equal(check.ok, true, `${check.theme} ${check.pair}: ${check.ratio}`);
+  }
+  assert.ok(checks.some((check) => check.theme === 'dark' && check.pair.includes('ink')));
+});
+
 test('demo page matches data/articles', () => {
   const php = findPhp();
   const result = spawnSync(php, ['tools/sync-docs.php'], { cwd: REPO_ROOT, encoding: 'utf8' });

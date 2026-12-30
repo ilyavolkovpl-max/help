@@ -53,8 +53,22 @@
   document.addEventListener('click', (event) => {
     const button = event.target instanceof Element ? event.target.closest('[data-font-step]') : null;
     if (!button) return;
+    stepFont(Number(button.dataset.fontStep || 0));
+  });
+  let syncModeButtons = () => {};
+  const toggleTextMode = () => {
+    textMode = !document.documentElement.classList.contains('text-mode');
+    document.documentElement.classList.toggle('text-mode', textMode);
+    try {
+      window.localStorage.setItem('help-text-mode', textMode ? '1' : '0');
+    } catch {
+      // Ignore storage errors.
+    }
+    syncModeButtons();
+  };
+  const stepFont = (direction) => {
     const current = fontSizes.indexOf(root.dataset.fontSize || 'normal');
-    const next = Math.max(0, Math.min(fontSizes.length - 1, (current < 0 ? 1 : current) + Number(button.dataset.fontStep || 0)));
+    const next = Math.max(0, Math.min(fontSizes.length - 1, (current < 0 ? 1 : current) + direction));
     storedFont = fontSizes[next];
     applyFontSize(storedFont);
     try {
@@ -62,10 +76,10 @@
     } catch {
       // Ignore storage errors.
     }
-  });
+  };
   document.addEventListener('DOMContentLoaded', () => {
     const modeButtons = [...document.querySelectorAll('[data-text-mode]')];
-    const syncModeButtons = () => {
+    syncModeButtons = () => {
       const active = document.documentElement.classList.contains('text-mode');
       for (const button of modeButtons) {
         button.setAttribute('aria-pressed', String(active));
@@ -81,17 +95,39 @@
     };
     syncModeButtons();
     for (const button of modeButtons) {
-      button.addEventListener('click', () => {
-        textMode = !document.documentElement.classList.contains('text-mode');
-        document.documentElement.classList.toggle('text-mode', textMode);
-        try {
-          window.localStorage.setItem('help-text-mode', textMode ? '1' : '0');
-        } catch {
-          // Ignore storage errors.
-        }
-        syncModeButtons();
-      });
+      button.addEventListener('click', toggleTextMode);
     }
+    // Keyboard shortcuts: T — plain-text mode, +/- — text size, Esc — close search/lightbox.
+    document.addEventListener('keydown', (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target;
+      const editable = target instanceof HTMLElement
+        && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+      if (event.key === 'Escape') {
+        const search = document.querySelector('#page-search');
+        if (search instanceof HTMLInputElement && search.value !== '') {
+          search.value = '';
+          search.dispatchEvent(new Event('input', { bubbles: true }));
+          search.blur();
+        }
+        return;
+      }
+      if (editable) return;
+      if (event.key === 't' || event.key === 'T' || event.key === 'е' || event.key === 'Е') {
+        event.preventDefault();
+        toggleTextMode();
+        return;
+      }
+      if (event.key === '+' || event.key === '=') {
+        event.preventDefault();
+        stepFont(1);
+        return;
+      }
+      if (event.key === '-' || event.key === '_') {
+        event.preventDefault();
+        stepFont(-1);
+      }
+    });
   });
 
   applyTheme(storedTheme() || defaultTheme);

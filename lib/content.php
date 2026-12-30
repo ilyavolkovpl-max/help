@@ -47,10 +47,26 @@ function getPages(): array
             'tags' => normalizeTagList((array) ($meta['tags'] ?? [])),
             'updated_at' => (int) $meta['updated_at'],
             'updated_by' => (string) $meta['updated_by'],
+            'publish_at' => (string) ($meta['publish_at'] ?? ''),
+            'expire_at' => (string) ($meta['expire_at'] ?? ''),
+            'publication' => pagePublicationState($meta),
         ];
     }
     usort($pages, static fn(array $a, array $b): int => strcasecmp($a['title'], $b['title']));
     return $pages;
+}
+
+/**
+ * Pages visible to a reader. Scheduled and expired articles are hidden from
+ * the public catalogue but remain available to signed-in editors.
+ */
+function getVisiblePages(?array $user = null): array
+{
+    $pages = getPages();
+    if ($user !== null) {
+        return $pages;
+    }
+    return array_values(array_filter($pages, static fn(array $page): bool => ($page['publication'] ?? 'published') === 'published'));
 }
 
 function pageCategories(array $pages): array

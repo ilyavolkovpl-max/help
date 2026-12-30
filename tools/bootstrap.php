@@ -48,6 +48,10 @@ if (!defined('ROOT')) {
     define('LINK_CHECK_FILE', DATA_DIR . '/link-check.json');
     define('RATE_LIMIT_FILE', DATA_DIR . '/rate-limit.json');
     define('WEBHOOK_LOG_FILE', DATA_DIR . '/webhook-log.jsonl');
+    define('WEBHOOK_QUEUE_FILE', DATA_DIR . '/webhook-queue.json');
+    define('LOGIN_LOG_FILE', DATA_DIR . '/login-log.jsonl');
+    define('AUDIT_KEY_FILE', DATA_DIR . '/audit.key');
+    define('BACKUP_VERIFY_FILE', DATA_DIR . '/backup-verify.json');
     define('OIDC_CONFIG_FILE', DATA_DIR . '/oidc.json');
     define('LDAP_CONFIG_FILE', DATA_DIR . '/ldap.json');
     define('OIDC_JWKS_FILE', DATA_DIR . '/oidc-jwks.json');
@@ -85,6 +89,7 @@ if (!defined('ROOT')) {
     require_once ROOT . '/lib/extensions.php';
     require_once ROOT . '/lib/platform.php';
     require_once ROOT . '/lib/oidc.php';
+    require_once ROOT . '/lib/webauthn.php';
 }
 
 foreach ([DATA_DIR, PAGES_DIR, ARTICLES_DIR, UPLOADS_DIR, STAGING_DIR, ICONS_DIR, HISTORY_DIR, DRAFTS_DIR, TRASH_DIR] as $directory) {

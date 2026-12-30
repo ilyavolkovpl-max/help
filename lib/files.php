@@ -474,6 +474,12 @@ function editorForm(string $slug, string $title, string $body, string $error = '
         . '<label>Теги<input name="tags" value="' . h($tagsValue) . '" maxlength="400" placeholder="например: почта, доступ, новичкам">'
         . '<span class="field-help">Через запятую, до 12 тегов. По тегам работают фильтры и связанные статьи.</span></label>'
         . '</div>'
+        . '<div class="editor-meta-row publication-meta-row">'
+        . '<label>Опубликовать с<input type="datetime-local" name="publish_at" value="' . h((string) ($meta['publish_at'] ?? '')) . '">'
+        . '<span class="field-help">Необязательно. До указанного времени статья будет скрыта от читателей и видна только редакторам.</span></label>'
+        . '<label>Снять с публикации<input type="datetime-local" name="expire_at" value="' . h((string) ($meta['expire_at'] ?? '')) . '">'
+        . '<span class="field-help">Необязательно. После указанного времени статья автоматически скроется из публичного списка.</span></label>'
+        . '</div>'
         . '<div class="editor-meta-row review-meta-row">'
         . '<label>Проверить до<input type="date" name="review_due" min="2000-01-01" max="2100-12-31" value="' . h((string) ($meta['review_due'] ?? '')) . '">'
         . '<span class="field-help">Необязательный срок следующей проверки актуальности. После этой даты статья попадёт в список «Пора проверить».</span></label>'
@@ -567,6 +573,8 @@ function postedEditorFields(): array
         'mark_reviewed' => ($_POST['mark_reviewed'] ?? '') === '1' ? '1' : '0',
         'type' => normalizePageType(trim((string) ($_POST['type'] ?? 'article'))),
         'tags' => implode(', ', normalizeTagList((string) ($_POST['tags'] ?? ''))),
+        'publish_at' => normalizePublicationDate((string) ($_POST['publish_at'] ?? '')),
+        'expire_at' => normalizePublicationDate((string) ($_POST['expire_at'] ?? '')),
         'base_content' => (string) ($_POST['base_content'] ?? ''),
     ];
 }
@@ -576,7 +584,7 @@ function conflictHiddenFields(string $slug, string $originSlug, array $fields): 
     $html = '<input type="hidden" name="slug" value="' . h($slug) . '">'
         . '<input type="hidden" name="origin_slug" value="' . h($originSlug) . '">'
         . '<input type="hidden" name="is_new" value="0">';
-    foreach (['title', 'content', 'category', 'pinned', 'width', 'review_due', 'mark_reviewed', 'type', 'tags', 'base_content'] as $name) {
+    foreach (['title', 'content', 'category', 'pinned', 'width', 'review_due', 'mark_reviewed', 'type', 'tags', 'publish_at', 'expire_at', 'base_content'] as $name) {
         $html .= '<input type="hidden" name="' . h($name) . '" value="' . h((string) ($fields[$name] ?? '')) . '">';
     }
     return $html;

@@ -484,6 +484,191 @@ function backupListServerCopies(string $backupDir): array
     return $items;
 }
 
+/**
+ * Validate a backup archive (including encrypted .enc copies) by extracting
+ * it into a temporary directory and checking the restored structure without
+ * touching live data.
+ *
+ * @return array{ok: bool, details: string, articles: int, files: int}
+ */
+function backupVerifyArchive(string $archive): array
+{
+    $prepared = null;
+    $tempDirectory = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR
+        . 'help-verify-' . bin2hex(random_bytes(8));
+    try {
+        if (!is_file($archive)) {
+            throw new RuntimeException('Архив не найден.');
+        }
+        if (is_file($archive . '.sha256') && !backupVerifyChecksum($archive)) {
+            throw new RuntimeException('Контрольная сумма SHA-256 не совпадает.');
+        }
+        $prepared = backupPrepareArchive($archive);
+        backupExtractZip($prepared['path'], $tempDirectory);
+        $files = 0;
+        $articles = 0;
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($tempDirectory, FilesystemIterator::SKIP_DOTS)
+        );
+        foreach ($iterator as $entry) {
+            if ($entry->isFile()) {
+                $files++;
+                if (str_ends_with(str_replace('\\', '/', $entry->getPathname()), '/articles/' . basename(dirname($entry->getPathname())) . '/article.md')) {
+                    $articles++;
+                }
+            }
+        }
+        foreach (['settings.json', 'page-meta.json', 'users.json'] as $jsonFile) {
+            $path = $tempDirectory . '/' . $jsonFile;
+            if (is_file($path) && !is_array(json_decode((string) file_get_contents($path), true))) {
+                throw new RuntimeException('Повреждён восстановленный JSON: ' . $jsonFile);
+            }
+        }
+        if ($files === 0) {
+            throw new RuntimeException('В архиве не оказалось файлов.');
+        }
+        return ['ok' => true, 'details' => 'файлов: ' . $files . ', статей: ' . $articles, 'articles' => $articles, 'files' => $files];
+    } catch (Throwable $error) {
+        return ['ok' => false, 'details' => $error->getMessage(), 'articles' => 0, 'files' => 0];
+    } finally {
+        if (is_array($prepared) && !empty($prepared['temporary']) && is_file($prepared['path'])) {
+            @unlink($prepared['path']);
+        }
+        if (is_dir($tempDirectory)) {
+            backupRemoveTree($tempDirectory);
+        }
+    }
+}
+
+function readBackupVerification(): ?array
+{
+    if (!is_file(BACKUP_VERIFY_FILE)) {
+        return null;
+    }
+    $decoded = json_decode((string) @file_get_contents(BACKUP_VERIFY_FILE), true);
+    return is_array($decoded) ? $decoded : null;
+}
+
+/**
+ * Verify the newest server-side backup and persist the result in
+ * data/backup-verify.json.
+ */
+function backupVerifyLatest(string $backupDir = BACKUP_DIR): array
+{
+    $copies = backupListServerCopies($backupDir);
+    if ($copies === []) {
+        $record = [
+            'at' => date('c'),
+            'timestamp' => time(),
+            'name' => '',
+            'ok' => false,
+            'details' => 'Серверных копий пока нет.',
+            'articles' => 0,
+            'files' => 0,
+        ];
+        writeJsonAtomic(BACKUP_VERIFY_FILE, $record);
+        return $record;
+    }
+    $latest = $copies[0];
+    $result = backupVerifyArchive($backupDir . '/' . $latest['name']);
+    $record = [
+        'at' => date('c'),
+        'timestamp' => time(),
+        'name' => $latest['name'],
+        'ok' => $result['ok'],
+        'details' => $result['details'],
+        'articles' => $result['articles'],
+        'files' => $result['files'],
+    ];
+    writeJsonAtomic(BACKUP_VERIFY_FILE, $record);
+    return $record;
+}
+
+/**
+ * Scheduled restore check (at most once per day). Intended to be called on
+ * regular web requests and by tools/backup-verify.php from cron.
+ */
+function maybeVerifyBackup(): void
+{
+    try {
+        if (!is_dir(BACKUP_DIR) || backupListServerCopies(BACKUP_DIR) === []) {
+            return;
+        }
+        $last = readBackupVerification();
+        if (is_array($last) && (int) ($last['timestamp'] ?? 0) > time() - 86400) {
+            return;
+        }
+        backupVerifyLatest(BACKUP_DIR);
+    } catch (Throwable $error) {
+        error_log('Help scheduled backup verification failed: ' . $error->getMessage());
+    }
+}
+
+/**
+ * Re-encrypt all server-side .zip.enc backups from $oldKey to $newKey and
+ * update their SHA-256 sidecars. Files that fail stay untouched.
+ *
+ * @return array{rotated: string[], failed: array<string, string>}
+ */
+function backupRotateEncryptionKey(string $oldKey, string $newKey, string $backupDir = BACKUP_DIR): array
+{
+    if ($oldKey === '' || $newKey === '') {
+        throw new RuntimeException('Укажите старый и новый ключ шифрования.');
+    }
+    $rotated = [];
+    $failed = [];
+    foreach (glob($backupDir . '/backup-*.zip.enc') ?: [] as $path) {
+        $name = basename($path);
+        $plain = '';
+        $encrypted = '';
+        try {
+            if (is_file($path . '.sha256') && !backupVerifyChecksum($path)) {
+                throw new RuntimeException('Контрольная сумма SHA-256 не совпадает.');
+            }
+            $plain = tempnam(sys_get_temp_dir(), 'help-rotate-plain-');
+            $encrypted = tempnam(sys_get_temp_dir(), 'help-rotate-enc-');
+            if ($plain === false || $encrypted === false) {
+                throw new RuntimeException('Не удалось подготовить временные файлы.');
+            }
+            backupDecryptFile($path, $plain, $oldKey);
+            backupEncryptFile($plain, $encrypted, $newKey);
+            // Validate that the new archive decrypts with the new key before replacing.
+            $check = tempnam(sys_get_temp_dir(), 'help-rotate-check-');
+            if ($check === false) {
+                throw new RuntimeException('Не удалось проверить новый ключ.');
+            }
+            try {
+                backupDecryptFile($encrypted, $check, $newKey);
+            } finally {
+                @unlink($check);
+            }
+            if (!@rename($encrypted, $path)) {
+                if (!@copy($encrypted, $path)) {
+                    throw new RuntimeException('Не удалось сохранить перешифрованный архив.');
+                }
+                @unlink($encrypted);
+            }
+            $encrypted = '';
+            @chmod($path, 0640);
+            $checksum = hash_file('sha256', $path);
+            if (is_string($checksum)) {
+                writeTextAtomic($path . '.sha256', $checksum . PHP_EOL);
+            }
+            $rotated[] = $name;
+        } catch (Throwable $error) {
+            $failed[$name] = $error->getMessage();
+        } finally {
+            if ($plain !== '' && is_file($plain)) {
+                @unlink($plain);
+            }
+            if ($encrypted !== '' && is_file($encrypted)) {
+                @unlink($encrypted);
+            }
+        }
+    }
+    return ['rotated' => $rotated, 'failed' => $failed];
+}
+
 function backupRotateDirectory(string $directory, int $keep = BACKUP_KEEP_COUNT, string $prefix = ''): void
 {
     $items = [];

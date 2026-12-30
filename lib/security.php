@@ -22,7 +22,7 @@ function nonceAttribute(): string
 function securityHeaders(?string $nonce = null): array
 {
     $nonce ??= cspNonce();
-    $csp = "default-src 'self'; script-src 'self' 'nonce-" . $nonce . "'; style-src 'self' 'unsafe-inline'; "
+    $csp = "default-src 'self'; script-src 'self' 'nonce-" . $nonce . "'; style-src 'self'; "
         . "img-src 'self' data: blob: https: http:; media-src 'self' blob:; frame-src 'self'; object-src 'none'; "
         . "base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
     return [
@@ -43,6 +43,90 @@ function sendSecurityHeaders(?string $nonce = null): void
     foreach (securityHeaders($nonce) as $name => $value) {
         header($name . ': ' . $value);
     }
+}
+
+/**
+ * Relative luminance of a #rrggbb colour as defined by WCAG 2.x.
+ */
+function relativeLuminance(string $hex): float
+{
+    $hex = ltrim(trim($hex), '#');
+    if (strlen($hex) === 3) {
+        $hex = $hex[0] . $hex[0] . $hex[1] . $hex[1] . $hex[2] . $hex[2];
+    }
+    if (preg_match('/^[0-9a-fA-F]{6}$/', $hex) !== 1) {
+        throw new InvalidArgumentException('Некорректный цвет: ' . $hex);
+    }
+    $channels = [];
+    foreach ([0, 2, 4] as $offset) {
+        $value = hexdec(substr($hex, $offset, 2)) / 255;
+        $channels[] = $value <= 0.03928 ? $value / 12.92 : (($value + 0.055) / 1.055) ** 2.4;
+    }
+    return 0.2126 * $channels[0] + 0.7152 * $channels[1] + 0.0722 * $channels[2];
+}
+
+function contrastRatio(string $foreground, string $background): float
+{
+    $left = relativeLuminance($foreground);
+    $right = relativeLuminance($background);
+    $lighter = max($left, $right);
+    $darker = min($left, $right);
+    return ($lighter + 0.05) / ($darker + 0.05);
+}
+
+/**
+ * Automated WCAG contrast check for the key colour pairs of both themes.
+ * Returns a list of ['theme', 'pair', 'foreground', 'background', 'ratio', 'ok'].
+ */
+function themeContrastChecks(): array
+{
+    $palettes = [
+        'light' => [
+            'ink' => '#17292f', 'ink-soft' => '#44585b', 'ink-muted' => '#617172',
+            'paper' => '#f3f3ec', 'sheet' => '#fbfbf7', 'rail' => '#e7ece5',
+            'route' => '#c9e64c', 'route-hover' => '#d8f177', 'on-route' => '#17292f',
+            'success-ink' => '#315d3b', 'success-surface' => '#e8f1dd',
+            'error-ink' => '#842f1c', 'signal-soft' => '#f7e3da',
+            'focus' => '#1d7173',
+        ],
+        'dark' => [
+            'ink' => '#e7eee9', 'ink-soft' => '#b9c8c4', 'ink-muted' => '#93a5a3',
+            'paper' => '#101b1f', 'sheet' => '#16262b', 'rail' => '#132126',
+            'route' => '#c9e64c', 'route-hover' => '#dcf57a', 'on-route' => '#17292f',
+            'success-ink' => '#b9e4bd', 'success-surface' => '#1e3428',
+            'error-ink' => '#ffc3b0', 'signal-soft' => '#3b241f',
+            'focus' => '#7ad7d9',
+        ],
+    ];
+    $pairs = [
+        ['ink', 'paper', 4.5],
+        ['ink', 'sheet', 4.5],
+        ['ink-soft', 'sheet', 4.5],
+        ['ink-muted', 'sheet', 4.0],
+        ['on-route', 'route', 4.5],
+        ['on-route', 'route-hover', 4.5],
+        ['success-ink', 'success-surface', 4.5],
+        ['error-ink', 'signal-soft', 4.5],
+        ['focus', 'paper', 3.0],
+    ];
+    $report = [];
+    foreach ($palettes as $theme => $palette) {
+        foreach ($pairs as [$fgKey, $bgKey, $minimum]) {
+            $fg = $palette[$fgKey];
+            $bg = $palette[$bgKey];
+            $ratio = contrastRatio($fg, $bg);
+            $report[] = [
+                'theme' => $theme,
+                'pair' => $fgKey . ' на ' . $bgKey,
+                'foreground' => $fg,
+                'background' => $bg,
+                'ratio' => round($ratio, 2),
+                'minimum' => $minimum,
+                'ok' => $ratio >= $minimum,
+            ];
+        }
+    }
+    return $report;
 }
 
 function etagMatches(string $etag): bool

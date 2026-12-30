@@ -150,6 +150,7 @@ function defaultSettings(): array
         'audit_retention_days' => 180,
         'backup_keep' => 5,
         'backup_encrypt' => false,
+        'trash_keep_days' => 30,
         'webhook_url' => '',
         'webhook_secret' => '',
     ];
@@ -191,6 +192,9 @@ function normalizeSettings(array $stored): array
     }
     if (array_key_exists('backup_encrypt', $stored)) {
         $settings['backup_encrypt'] = (bool) $stored['backup_encrypt'];
+    }
+    if (isset($stored['trash_keep_days']) && is_numeric($stored['trash_keep_days'])) {
+        $settings['trash_keep_days'] = max(0, min(3650, (int) $stored['trash_keep_days']));
     }
     if (isset($stored['webhook_url']) && is_string($stored['webhook_url'])) {
         $url = trim($stored['webhook_url']);

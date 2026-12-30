@@ -22,6 +22,7 @@ function renderPageShell(string $title, array $pages, ?array $user, string $cont
       <link rel="stylesheet" href="?action=appearance-css">
       <script type="application/json" data-search-synonyms<?= nonceAttribute() ?>><?= json_encode(readSynonyms(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?></script>
       <script src="assets/app.js" defer></script>
+      <script src="assets/webauthn.js" defer></script>
     </head>
     <body>
     <a class="skip-link" href="#main-content">Перейти к содержанию</a>
@@ -47,11 +48,13 @@ function renderPageShell(string $title, array $pages, ?array $user, string $cont
         <button class="text-button text-mode-toggle" type="button" data-text-mode aria-pressed="false" title="Упрощённый вид без бокового меню и оформления">Текстовый режим</button>
         <button class="theme-toggle" type="button" data-theme-toggle aria-label="Переключить светлую и тёмную тему" title="Тема оформления"><span aria-hidden="true">◐</span><span class="theme-toggle-label">Тема</span></button>
         <?php if ($user !== null): ?>
-          <?php if (($user['role'] ?? 'editor') === 'admin'): ?>
+          <?php if (in_array(($user['role'] ?? 'editor'), ['admin', 'observer'], true)): ?>
             <a class="account-link" href="?action=admin">Админка</a>
           <?php endif; ?>
-          <a class="account-link" href="?action=drafts">Черновики</a>
-          <a class="account-link" href="?action=review">Актуальность</a>
+          <?php if (($user['role'] ?? 'editor') !== 'observer'): ?>
+            <a class="account-link" href="?action=drafts">Черновики</a>
+            <a class="account-link" href="?action=review">Актуальность</a>
+          <?php endif; ?>
           <?php if (($user['role'] ?? 'editor') === 'admin'): ?>
             <a class="account-link" href="?action=links">Ссылки</a>
           <?php endif; ?>
@@ -139,7 +142,7 @@ function renderPageShell(string $title, array $pages, ?array $user, string $cont
           <?php endif; ?>
           </div>
           <p class="search-count" id="search-count" hidden></p>
-          <div class="search-results" id="search-results" aria-label="Найденные статьи" hidden></div>
+          <div class="search-results" id="search-results" aria-label="Найденные статьи" aria-live="polite" hidden></div>
           <p class="empty-note search-empty" id="search-empty" hidden>По запросу ничего не найдено.</p>
           <p class="visually-hidden" id="search-status" role="status" aria-live="polite"></p>
         </nav>
@@ -147,7 +150,7 @@ function renderPageShell(string $title, array $pages, ?array $user, string $cont
           <p class="page-group-title" id="recent-pages-title">Недавно прочитанное</p>
           <div id="recent-page-links" class="recent-page-links"></div>
         </section>
-        <?php if ($user !== null): ?>
+        <?php if ($user !== null && ($user['role'] ?? 'editor') !== 'observer'): ?>
           <a class="new-page-link" href="?action=new"><span aria-hidden="true">＋</span> Новая статья</a>
         <?php endif; ?>
         <div class="sidebar-foot">
@@ -187,7 +190,7 @@ function renderFormPage(string $heading, string $description, string $form, arra
 
 function renderMessage(string $message, string $kind = 'error'): string
 {
-    return '<div class="notice notice-' . h($kind) . '" role="status">' . h($message) . '</div>';
+    return '<div class="notice notice-' . h($kind) . '" role="' . ($kind === 'error' ? 'alert' : 'status') . '" aria-live="' . ($kind === 'error' ? 'assertive' : 'polite') . '">' . h($message) . '</div>';
 }
 
 function sendJson(array $payload, int $status = 200): never
